@@ -1,5 +1,5 @@
 /* To-Do Pro service worker — offline app shell + runtime caching */
-const VERSION = 'v51';
+const VERSION = 'v52';
 const SHELL = `todo-pro-shell-${VERSION}`;
 const RUNTIME = `todo-pro-runtime-${VERSION}`;
 const CFG = 'tp-cfg'; // survives version bumps: holds the reminder worker URL for notification buttons
@@ -154,8 +154,8 @@ self.addEventListener('notificationclick', (e) => {
   });
   if (d.kind === 'notice') { // open the shared task that was talked about
     e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
-      for (const c of list) if ('focus' in c) { c.postMessage({ type: 'open-share', id: d.shareId }); return c.focus(); }
-      return self.clients.openWindow(`./?share=${encodeURIComponent(d.shareId || '')}`);
+      for (const c of list) if ('focus' in c) { c.postMessage({ type: 'open-share', id: d.shareId, what: d.what || '', name: d.title || '' }); return c.focus(); }
+      return self.clients.openWindow(`./?share=${encodeURIComponent(d.shareId || '')}&what=${encodeURIComponent(d.what || '')}&name=${encodeURIComponent(d.title || '')}`);
     }));
     return;
   }

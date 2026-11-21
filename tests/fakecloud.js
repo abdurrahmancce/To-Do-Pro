@@ -107,3 +107,16 @@ window.__shares = {
   rafiEdit(id, mutate) { const d = shares.get(id); d.task = mutate(clone(d.task)); d.rev++; d.updatedBy = 'u2'; shEmit(); },
   fromRafi(task, extra = {}, viewer = false) { const id = 'sh' + (++seq); shares.set(id, { ownerUid: 'u2', ownerName: 'Rafi', sourceId: 'r1', members: ['u2', 'u1'], viewers: viewer ? ['u1'] : [], names: { u2: 'Rafi', u1: 'Tester' }, task: shareFields({ title: 'x', notes: '', date: '', priority: 'medium', completed: false, subtasks: [], tags: [], alarm: null, alarmRepeat: 'none', ...task }), rev: 1, updatedAt: Date.now(), updatedBy: 'u2', ...extra }); shEmit(); return id; },
 };
+
+/* ---------- group notices (in-memory) ---------- */
+const anns = new Map(); const annL = new Map();
+const annEmit = (gid) => (annL.get(gid) || new Set()).forEach((f) => setTimeout(() => f([...(anns.get(gid) || [])].sort((a, b) => b.at - a.at).map((x) => ({ ...x }))), 5));
+export const postAnnouncement = async (gid, uid, name, text, pinned) => { if (!anns.has(gid)) anns.set(gid, []); anns.get(gid).push({ id: 'n' + (++seq), by: uid, byName: name, text: String(text).trim().slice(0, 600), pinned: !!pinned, at: Date.now() + seq }); annEmit(gid); };
+export const pinAnnouncement = async (gid, aid, pinned) => { const x = (anns.get(gid) || []).find((y) => y.id === aid); if (x) { x.pinned = !!pinned; annEmit(gid); } };
+export const deleteAnnouncement = async (gid, aid) => { anns.set(gid, (anns.get(gid) || []).filter((y) => y.id !== aid)); annEmit(gid); };
+export const subscribeAnnouncements = (gid, f) => { if (!annL.has(gid)) annL.set(gid, new Set()); annL.get(gid).add(f); annEmit(gid); return () => annL.get(gid).delete(f); };
+export const sendAnnouncementNotice = async (gid, fromUid, fromName, toUid, groupName, body) => { notices.set(toUid + '_' + gid + '_a' + (++seq), { toUid, fromUid, fromName, shareId: gid, kind: 'announcement', title: groupName, body }); };
+window.__social.anns = anns;
+/* a group that Rafi (u2) owns and I am a member of */
+window.__social.rafiGroup = (name) => { const id = 'g' + (++seq); grp.set(id, { name, ownerUid: 'u2' }); gm.set(id, new Map([['u2', { name: 'Rafi', role: 'owner', joinedAt: 1 }], ['u1', { name: 'Tester', role: 'member', joinedAt: 2 }]])); myIdx.set(id, { name, role: 'member' }); grEmit(); return id; };
+window.__social.rafiNotice = (gid, text, pinned = false) => { if (!anns.has(gid)) anns.set(gid, []); anns.get(gid).push({ id: 'n' + (++seq), by: 'u2', byName: 'Rafi', text, pinned, at: Date.now() + seq }); annEmit(gid); };

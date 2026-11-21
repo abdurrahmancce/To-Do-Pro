@@ -267,6 +267,9 @@ export async function leaveGroup(uid, gid) {
   await b.commit();
 }
 export async function deleteGroup(uid, gid, inviteCode) {
+  for (const sub of ['announcements', 'tasks']) { // notices and the board index go first (best effort), while I am still the owner
+    try { const a = await getDocs(collection(db, 'groups', gid, sub)); const bb = writeBatch(db); a.docs.slice(0, 450).forEach((x) => bb.delete(x.ref)); await bb.commit(); } catch { /* ignore */ }
+  }
   const members = await groupMembers(gid), b = writeBatch(db);
   members.forEach((m) => b.delete(doc(db, 'groups', gid, 'members', m.uid)));
   if (inviteCode) b.delete(doc(db, 'invites', inviteCode));
@@ -384,3 +387,22 @@ export async function listReminderIds(uid) {
   const s = await getDocs(query(collection(db, 'reminders'), where('uid', '==', uid)));
   return s.docs.map((d) => d.id);
 }
+
+/* =====================================================
+   Group notices (announcements): groups/{gid}/announcements/{auto} = { by, byName, text, pinned, at }
+   Only the owner of the group posts, pins and deletes. Every member reads. A push goes through the same notices queue
+   as shared-task messages: notices/{id} with kind "announcement" and the group id in shareId.
+   ===================================================== */
+const annCol = (gid) => collection(db, 'groups', gid, 'announcements');
+export const postAnnouncement = (gid, uid, name, text, pinned) =>
+  setDoc(doc(annCol(gid)), { by: uid, byName: cleanName(name, 'Admin'), text: String(text).trim().slice(0, 600), pinned: !!pinned, at: Date.now() });
+export const pinAnnouncement = (gid, aid, pinned) => updateDoc(doc(db, 'groups', gid, 'announcements', aid), { pinned: !!pinned });
+export const deleteAnnouncement = (gid, aid) => deleteDoc(doc(db, 'groups', gid, 'announcements', aid));
+export function subscribeAnnouncements(gid, onData, onError) {
+  return onSnapshot(query(annCol(gid), orderBy('at', 'desc'), limit(40)), (snap) => onData(snap.docs.map((d) => ({ id: d.id, ...d.data() }))), onError);
+}
+export const sendAnnouncementNotice = (gid, fromUid, fromName, toUid, groupName, body) =>
+  setDoc(doc(db, 'notices', `${toUid}_${gid}_a${Date.now().toString(36)}`), {
+    toUid, fromUid, fromName: cleanName(fromName), shareId: gid, kind: 'announcement', title: String(groupName || 'Group notice').slice(0, 120),
+    body: String(body || '').slice(0, 200), fireAt: new Date().toISOString(),
+  });

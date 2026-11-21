@@ -142,6 +142,22 @@ service cloud.firestore {
         allow delete: if signedIn() && (resource.data.ownerUid == request.auth.uid || isOwner(gid));
       }
 
+      // Notices from the group's owner. Every member reads; only the owner writes.
+      match /announcements/{aid} {
+        allow read: if isMember(gid);
+        allow create: if isOwner(gid)
+          && request.resource.data.keys().hasOnly(['by', 'byName', 'text', 'pinned', 'at'])
+          && request.resource.data.by == request.auth.uid
+          && request.resource.data.byName is string && request.resource.data.byName.size() <= 60
+          && request.resource.data.text is string && request.resource.data.text.size() >= 1 && request.resource.data.text.size() <= 600
+          && request.resource.data.pinned is bool
+          && request.resource.data.at is number;
+        allow update: if isOwner(gid)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['pinned'])
+          && request.resource.data.pinned is bool;
+        allow delete: if isOwner(gid);
+      }
+
       match /members/{uid} {
         allow get, list: if isMember(gid);
         allow create: if signedIn() && request.auth.uid == uid
@@ -282,13 +298,21 @@ service cloud.firestore {
         && nid.matches('^[A-Za-z0-9_-]{1,140}$')
         && request.resource.data.keys().hasOnly(['toUid', 'fromUid', 'fromName', 'shareId', 'kind', 'title', 'body', 'fireAt'])
         && request.resource.data.fromUid == request.auth.uid
-        && request.resource.data.kind in ['change', 'comment']
+        && request.resource.data.kind in ['change', 'comment', 'announcement']
         && request.resource.data.toUid is string && request.resource.data.shareId is string
         && request.resource.data.fromName is string && request.resource.data.fromName.size() <= 60
         && request.resource.data.title is string && request.resource.data.title.size() <= 120
         && request.resource.data.body is string && request.resource.data.body.size() <= 200
         && request.resource.data.fireAt is string && request.resource.data.fireAt.size() <= 40
-        && get(/databases/$(database)/documents/shares/$(request.resource.data.shareId)).data.members.hasAll([request.auth.uid, request.resource.data.toUid]);
+        && (
+          // a shared-task message: both people must be on that task
+          (request.resource.data.kind in ['change', 'comment']
+            && get(/databases/$(database)/documents/shares/$(request.resource.data.shareId)).data.members.hasAll([request.auth.uid, request.resource.data.toUid]))
+          // a group notice: sent by the group's owner to a member of that group (shareId holds the group id)
+          || (request.resource.data.kind == 'announcement'
+            && isOwner(request.resource.data.shareId)
+            && exists(/databases/$(database)/documents/groups/$(request.resource.data.shareId)/members/$(request.resource.data.toUid)))
+        );
     }
   }
 }

@@ -66,6 +66,7 @@ const state = {
   tasks: [],
   trash: [],             // soft-deleted tasks (kept 30 days)
   shares: [],            // shared tasks I own or was invited to (from the cloud)
+  lists: [],             // sections I keep shared: { heading, people, viewers, group }
   view: ['all', 'today', 'upcoming', 'calendar', 'done'].includes(lsGet(LS.view)) ? lsGet(LS.view) : 'all',
   search: '',
   tag: '',                // active tag filter
@@ -140,6 +141,7 @@ function normalize(t, i = 0) {
     photos: cleanPhotos(t.photos, MAX_PHOTOS),
     shareId: /^[A-Za-z0-9_-]{1,40}$/.test(String(t.shareId || '')) ? t.shareId : '', // set while this task is shared with other people
     shareRev: Number(t.shareRev) || 0,
+    listOff: !!t.listOff, // the person stopped sharing this task on purpose, so its shared section must not share it again
     doneDates: Array.isArray(t.doneDates) ? t.doneDates.filter((x) => typeof x === 'string').slice(-400) : [], // habit check-ins (repeating tasks)
   };
 }
@@ -171,6 +173,7 @@ function upsert(task, { silent = false, noShare = false } = {}) {
     cloud.save(state.user.uid, task).catch(onCloudError);
     mirrorReminder(task);
     if (task.shareId && !noShare) pushShare(task);
+    else if (!task.shareId && task.heading && state.lists.length) autoShareTask(task);
   }
   if (!silent) render();
 }
@@ -219,6 +222,52 @@ function purgeExpired() {
    The cloud keeps one copy in shares/{id}. The owner's own task stays the master copy on the owner's devices
    and is pushed into the share on every save; edits made by others are applied back to it.
    ===================================================== */
+/* =====================================================
+   SHARED LISTS: a whole section is shared with the same people (or a group board).
+   Every task already in the section is shared, and a task added or moved into it later joins automatically.
+   The setting is saved in this browser and in the account, so every device keeps the list shared.
+   ===================================================== */
+const ID_OK = /^[A-Za-z0-9_-]{1,128}$/;
+function cleanList(l) {
+  if (!l || typeof l.heading !== 'string' || !l.heading.trim()) return null;
+  return {
+    heading: l.heading.slice(0, 100),
+    people: (Array.isArray(l.people) ? l.people : []).filter((p) => p && ID_OK.test(String(p.uid || ''))).slice(0, 30).map((p) => ({ uid: p.uid, name: String(p.name || 'Friend').slice(0, 60) })),
+    viewers: (Array.isArray(l.viewers) ? l.viewers : []).filter((v) => ID_OK.test(String(v || ''))).slice(0, 30),
+    group: l.group && ID_OK.test(String(l.group.id || '')) ? { id: l.group.id, name: String(l.group.name || 'Group').slice(0, 60) } : null,
+  };
+}
+state.lists = (() => { try { const a = JSON.parse(localStorage.getItem('tp-shared-lists') || '[]'); return Array.isArray(a) ? a.map(cleanList).filter(Boolean) : []; } catch { return []; } })();
+const listOf = (h) => (h ? state.lists.find((l) => l.heading === h) : null);
+function saveLists() {
+  try { localStorage.setItem('tp-shared-lists', JSON.stringify(state.lists)); } catch { /* storage blocked */ }
+  if (cloudOn()) cloud.savePrefs(state.user.uid, { sharedLists: state.lists }).catch(() => {});
+}
+const autoBusy = new Set(), autoFailed = new Set();
+/* A task that sits in a shared section and is not shared yet: share it with the section's people */
+async function autoShareTask(task) {
+  const cfg = listOf(task.heading);
+  if (!cfg || task.shareId || task.listOff || task.completed || task.deletedAt || !cfg.people.length || autoBusy.has(task.id) || autoFailed.has(task.id)) return;
+  autoBusy.add(task.id);
+  try {
+    const id = await cloud.createShare(state.user.uid, myName(), task, cfg.people, cfg.viewers, cfg.group ? { groupId: cfg.group.id, groupName: cfg.group.name } : {});
+    const cur = state.tasks.find((x) => x.id === task.id);
+    if (cur && !cur.shareId && cur.heading === cfg.heading) { upsert({ ...cur, shareId: id, shareRev: 1 }, { silent: true, noShare: true }); toast(`Added to the shared list \u201c${cfg.heading}\u201d`); render(); track('list-auto-share'); }
+    else cloud.stopShare(id).catch(() => {}); // the task changed or went away in the meantime
+  } catch (e) { autoFailed.add(task.id); onCloudError(e); } finally { autoBusy.delete(task.id); }
+}
+/* Stop sharing every task of a section and forget the list */
+async function stopList(heading) {
+  const tasks = state.tasks.filter((x) => x.heading === heading && x.shareId);
+  state.lists = state.lists.filter((l) => l.heading !== heading); saveLists(); // first, or each task would be shared again the moment it is released
+  for (const t of tasks) {
+    try { await cloud.stopShare(t.shareId); } catch (e) { onCloudError(e); }
+    const cur = state.tasks.find((x) => x.id === t.id);
+    if (cur) upsert({ ...cur, shareId: '', shareRev: 0, listOff: false }, { silent: true, noShare: true });
+  }
+  state.tasks.filter((x) => x.heading === heading && x.listOff).forEach((x) => upsert({ ...x, listOff: false }, { silent: true, noShare: true })); // a later list starts clean
+  track('list-stopped'); render();
+}
 const sharedWithMe = () => state.shares.filter((s) => s.ownerUid !== state.user?.uid);
 const shareOf = (t) => (t && t.shareId ? state.shares.find((x) => x.id === t.shareId) : null);
 const myName = () => String(state.user?.name || state.user?.email || 'Someone').split('@')[0].slice(0, 60);
@@ -351,10 +400,16 @@ function onShares(docs, meta) {
     state.tasks.filter((t) => t.shareId && !ids.has(t.shareId)).forEach((t) => upsert({ ...t, shareId: '', shareRev: 0 }, { silent: true, noShare: true }));
   }
   mirrorShared(!meta.fromCache); checkSharedAlarms(); render();
+  if (pendingNotice) { const n = pendingNotice; pendingNotice = null; openGroupTasks(n.id, n.name); }
   if (pendingOpenShare && state.shares.some((x) => x.id === pendingOpenShare)) { const id = pendingOpenShare; pendingOpenShare = ''; openSharedTask(id); }
   import('./shares.js').then((m) => m.refreshOpen && m.refreshOpen()).catch(() => {});
 }
-let pendingOpenShare = '';
+let pendingOpenShare = '', pendingNotice = null;
+/* A notification was tapped: a group notice opens that group's board, a shared-task message opens the task */
+function openFromNotice(id, what, name) {
+  if (what === 'announcement') { openGroupTasks(id, String(name || '')); return; }
+  if (state.shares.some((x) => x.id === id)) openSharedTask(id); else pendingOpenShare = id;
+}
 /* A person who joins a group later finds the old tasks of its board: they add themselves (the rules check the group membership) */
 const leftShares = () => { try { return new Set(JSON.parse(lsGet('tp-left-shares', '[]'))); } catch { return new Set(); } };
 const rememberLeft = (id) => { const s = leftShares(); s.add(id); lsSet('tp-left-shares', JSON.stringify([...s].slice(-300))); };
@@ -796,6 +851,11 @@ function render() {
   }
 
   // list
+  const listBtn = (m, g) => {
+    if (m !== 'headings' || !g.heading || !cloudOn()) return '';
+    const l = listOf(g.heading);
+    return `<button type="button" class="gh-share${l ? ' on' : ''}" data-sharelist="${esc(g.heading)}" aria-label="${l ? 'Manage the shared list' : 'Share this list'} ${esc(g.label)}">${icon('share')}<span>${l ? `Shared list \u00b7 ${l.people.length}` : 'Share list'}</span></button>`;
+  };
   const showHeads = (mode === 'headings' || mode === 'search') ? !(groups.length === 1 && groups[0].key === '') : (mode === 'dates' || mode === 'status');
   const draggable = mode === 'headings';
   listEl.classList.toggle('no-drag', !draggable);
@@ -804,7 +864,7 @@ function render() {
     const body = `<ul class="group-list" data-heading="${esc(g.heading ?? '')}">${g.tasks.map((t) => taskHTML(t, td)).join('')}</ul>`;
     if (!showHeads) return `<section class="group">${body}</section>`;
     return `<section class="group${collapsed ? ' collapsed' : ''}${g.tone ? ' tone-' + g.tone : ''}" data-key="${esc(g.key || '__general')}">
-      <button class="group-head" type="button" aria-expanded="${!collapsed}">${icon('chevron')}<span>${esc(g.label)}</span><span class="count">${g.tasks.length}</span></button>${body}</section>`;
+      <button class="group-head" type="button" aria-expanded="${!collapsed}">${icon('chevron')}<span>${esc(g.label)}</span><span class="count">${g.tasks.length}</span></button>${listBtn(mode, g)}${body}</section>`;
   }).join('');
   state.justAdded = null;
   hydratePhotos(listEl);
@@ -848,6 +908,8 @@ function onListClick(e) {
     if (t) { e.stopPropagation(); upsert({ ...t, subtasks: t.subtasks.map((x) => (x.id === stepRow.dataset.sid ? { ...x, done: !x.done } : x)) }); track('checklist-step'); }
     return;
   }
+  const sl = e.target.closest('[data-sharelist]');
+  if (sl) { openShareList(sl.dataset.sharelist); return; }
   const head = e.target.closest('.group-head');
   if (head) {
     const sec = head.parentElement; const key = sec.dataset.key;
@@ -1752,7 +1814,7 @@ navigator.serviceWorker?.addEventListener('message', (e) => {
     if (activeAlarm?.id === id) closeAlarm();
     return;
   }
-  if (e.data?.type === 'open-share') { if (e.data.id) openSharedTask(e.data.id); return; }
+  if (e.data?.type === 'open-share') { if (e.data.id) openFromNotice(e.data.id, e.data.what, e.data.name); return; }
   if (e.data?.type === 'notice') { // somebody changed or commented on a shared task while this app is open
     const d = e.data.data || {};
     import('./shares.js').then((m) => { if (!(m.isOpen && m.isOpen(d.shareId))) toast(`${d.title || 'Shared task'} \u00b7 ${d.body || 'updated'}`, { duration: 6000 }); }).catch(() => {});
@@ -1844,7 +1906,7 @@ function renderAccount() {
     $('#btn-signout').onclick = async () => {
       await cloud.logout();
       await ph.clearLocal();
-      try { Object.keys(localStorage).filter((k) => k.startsWith(LS.cachePrefix) || k === 'tp-last-uid').forEach((k) => localStorage.removeItem(k)); } catch { /* ignore */ }
+      try { Object.keys(localStorage).filter((k) => k.startsWith(LS.cachePrefix) || k === 'tp-last-uid' || k === 'tp-shared-lists').forEach((k) => localStorage.removeItem(k)); } catch { /* ignore */ }
       location.reload(); // restart with a clean in-memory state
     };
   }
@@ -2130,6 +2192,7 @@ async function handleAuth(user) {
       const changed = pre !== preMin() || echo !== echoOn();
       lsSet(LS.preMin, String(pre)); lsSet(LS.echo, echo ? '1' : '0');
       preSel.value = String(pre); echoChk.checked = echo;
+      if (Array.isArray(p.sharedLists)) { state.lists = p.sharedLists.map(cleanList).filter(Boolean); try { localStorage.setItem('tp-shared-lists', JSON.stringify(state.lists)); } catch { /* ignore */ } }
       if (typeof p.shareNotify === 'boolean') { lsSet('tp-share-notify', p.shareNotify ? '1' : '0'); notifyChk.checked = p.shareNotify; }
       // look & goal follow the account on every device
       if (ACCENTS.includes(p.accent) && p.accent !== prefAccent()) lsSet(LS.accent, p.accent);
@@ -2266,7 +2329,7 @@ function boot() {
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
     navigator.serviceWorker.register('sw.js').catch((e) => console.warn('SW registration failed', e));
   }
-  if (qp.get('share')) pendingOpenShare = qp.get('share');
+  if (qp.get('share')) { if (qp.get('what') === 'announcement') pendingNotice = { id: qp.get('share'), name: qp.get('name') || '' }; else pendingOpenShare = qp.get('share'); }
   if (['done', 'snooze'].includes(qp.get('do')) && qp.get('id')) { pendingAct = { act: qp.get('do'), id: qp.get('id') }; flushPendingAct(); }
   navigator.serviceWorker?.ready.then((r) => r.active?.postMessage({ type: 'cfg', workerUrl: window.WORKER_URL || '' })).catch(() => {});
   const act = qp.get('action');
@@ -2341,16 +2404,15 @@ const UPDATE_HISTORY = [ // [date, title, detail], oldest first
   ["2026-11-12", "Labelled sidebar and screenshots", "On laptops and desktops every sidebar icon now shows its name (All tasks, Today, Upcoming, Calendar, Completed, Trash, Reminders, Weekly summary), just like the phone tab bar. The README now includes screenshots of the app."],
   ["2026-11-13", "Friends and groups", "Add friends with a private friend code or invite link, accept or decline requests, create groups and invite people with a link you can turn off at any time. Find it under Account, Friends and groups. Sharing tasks with them comes next."],
   ["2026-11-14", "Shared tasks and group tasks", "Share a task with friends or a whole group from Share, People. They can tick steps, add steps and edit it (or only view it), and an activity log shows who did what. Each group has a task board with progress, Mine and Due today filters and an Assign to choice. A reminder on a shared task rings on everyone\u2019s phone. Shared tasks you receive are under Shared with me."],
-  ["2026-11-15", "Comments, notifications and late joiners", "Write comments on a shared task (everyone who can open it can comment, even view-only people). When someone changes a shared task or writes a comment, a notification reaches your phones, and you can switch this off under Account. People who join a group later now find the old tasks on its board."],
-  ["2026-11-15", "Friends and groups in the menu", "Friends and groups now has its own place: a Friends & groups item in the sidebar on computers and an icon in the header on phones. Calendar, Trash, Weekly summary and the theme switch are in a small More menu on phones."],
-  ["2026-11-15", "Shared tasks save as you type", "Shared tasks now save a moment after you stop typing, so the other phones and computers follow almost at once. A Done button and a Saved status are at the bottom of the window."],
-  ["2026-11-15", "Share button and groups", "Every task row now shows a Share button on the computer too, and the task editor has a Share button. The Share window always loads your latest friends and groups, so a group can be added to any task."],
-  ["2026-11-15", "Shared photos fix", "Photos of tasks you shared earlier now reach the people you shared them with. Open the app on the phone or computer that has the photos once and they upload by themselves."],
   ["2026-11-14", "Shared tasks: photos and Shared by me", "Photos on a shared task and on its steps are now shared too, and people who can edit can add photos. The Shared page now has two lists, Shared with me and Shared by me, so you can see what you shared and with whom. Fixed the shared task window where long notes and steps overlapped, and the notes box can now be scrolled and made taller."],
+  ["2026-11-15", "Shared photos fix", "Photos of tasks you shared earlier now reach the people you shared them with. Open the app on the phone or computer that has the photos once and they upload by themselves."],
+  ["2026-11-15", "Share button and groups", "Every task row now shows a Share button on the computer too, and the task editor has a Share button. The Share window always loads your latest friends and groups, so a group can be added to any task."],
+  ["2026-11-15", "Shared tasks save as you type", "Shared tasks now save a moment after you stop typing, so the other phones and computers follow almost at once. A Done button and a Saved status are at the bottom of the window."],
+  ["2026-11-15", "Friends and groups in the menu", "Friends and groups now has its own place: a Friends & groups item in the sidebar on computers and an icon in the header on phones. Calendar, Trash, Weekly summary and the theme switch are in a small More menu on phones."],
+  ["2026-11-15", "Comments, notifications and late joiners", "Write comments on a shared task (everyone who can open it can comment, even view-only people). When someone changes a shared task or writes a comment, a notification reaches your phones, and you can switch this off under Account. People who join a group later now find the old tasks on its board."],
+  ["2026-11-22", "Shared lists and group notices", "Share a whole section as a list: tap Share list on a section header, pick friends or a group board, and every task in it is shared, including tasks you add to that section later. Group owners can now post notices that every member sees at the top of the group board, pin the important ones and send a notification to the members. Tapping the notification opens the group."],
 ];
 const FUTURE_UPDATES = [ // [status, title, detail]
-  ["Planned", "Shared lists", "Share a list with family or a team using an invite link or code, with view-only or edit access."],
-  ["Planned", "Notices and announcements", "Group admins post notices that reach members by notification and email, with read receipts."],
   ["Planned", "More snooze choices", "Snooze from the notification until tomorrow or next week."],
   ["Planned", "Flexible repeat schedules", "Repeat on chosen weekdays, monthly or every few days, with an end date."],
   ["Planned", "Focus timer", "A built-in Pomodoro timer linked to a task, with a daily focus-time total."],
@@ -2384,7 +2446,7 @@ $$('#history [data-htab]').forEach((b) => b.addEventListener('click', () => rend
 $('#hist-ok').addEventListener('click', () => $('#history').close());
 
 /* ---------- What's new (announcement shown once per update) ---------- */
-const APP_UPDATE = { id: '2026-11-15-comments', label: 'Latest update: 15 November 2026' };
+const APP_UPDATE = { id: '2026-11-22-lists-notices', label: 'Latest update: 22 November 2026' };
 function renderWhatsNew() {
   $('#wn-ver').textContent = APP_UPDATE.label;
   const since = '2026-10-15', days = new Map();
@@ -2628,12 +2690,12 @@ function shareImage(list, detail) {
   run(true);
   return new Promise((res) => cv.toBlob(res, 'image/png'));
 }
-const shareState = { tab: 'send', ids: null };
+const shareState = { tab: 'send', ids: null, list: null };
 function shareList() { return shareState.ids ? shareState.ids.map((id) => state.tasks.find((t) => t.id === id)).filter(Boolean) : selTasks().sort(byOrder); }
 function shareRefresh() {
   const list = shareList(), detail = $('#share-detail').checked, txt = shareText(list, detail);
-  $('#share-sum').textContent = `${list.length} task${list.length === 1 ? '' : 's'} selected`;
-  $('#share-title').textContent = `Share ${list.length} task${list.length === 1 ? '' : 's'}`;
+  $('#share-sum').textContent = shareState.list ? `${list.length} open task${list.length === 1 ? '' : 's'} in this list` : `${list.length} task${list.length === 1 ? '' : 's'} selected`;
+  $('#share-title').textContent = shareState.list ? `Share the list \u201c${shareState.list}\u201d` : `Share ${list.length} task${list.length === 1 ? '' : 's'}`;
   $('#share-text').value = txt;
   $('#share-note').textContent = 'Photos are not included in text. Use Download or Image to share a picture of the list.';
   $$('#share [data-stab]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.stab === shareState.tab)));
@@ -2655,8 +2717,11 @@ async function peopleTab() {
 const shareCtx = () => ({
   cloud, user: state.user, toast, track, esc, describe: describeChange, myName: myName(),
   tasks: shareList(), shareOf, shares: () => state.shares,
-  attach(t, id) { const cur = state.tasks.find((x) => x.id === t.id); if (cur) upsert({ ...cur, shareId: id, shareRev: 1 }, { silent: true, noShare: true }); render(); },
-  detach(t) { const cur = state.tasks.find((x) => x.id === t.id); if (cur) upsert({ ...cur, shareId: '', shareRev: 0 }, { silent: true, noShare: true }); render(); },
+  attach(t, id) { const cur = state.tasks.find((x) => x.id === t.id); if (cur) upsert({ ...cur, shareId: id, shareRev: 1, listOff: false }, { silent: true, noShare: true }); render(); },
+  detach(t) { const cur = state.tasks.find((x) => x.id === t.id); if (cur) upsert({ ...cur, shareId: '', shareRev: 0, listOff: true }, { silent: true, noShare: true }); render(); },
+  list: shareState.list ? { heading: shareState.list, cfg: listOf(shareState.list) } : null,
+  saveList(cfg) { const c = cleanList(cfg); if (!c) return; state.lists = [...state.lists.filter((l) => l.heading !== c.heading), c]; saveLists(); track('list-shared'); render(); },
+  stopList: (h) => stopList(h),
   close: () => $('#share').close(),
   onError: onCloudError,
 });
@@ -2681,14 +2746,20 @@ async function openGroupTasks(gid, name) {
   syncGroupBoards().catch(() => {});
   try { const m = await import('./shares.js'); await m.openGroup(sharedCtx(), gid, name); } catch (e) { console.error(e); toast('Could not open the group tasks.'); }
 }
-function openShare(tab, ids = null) {
-  shareState.ids = ids;
+function openShare(tab, ids = null, list = null) {
+  shareState.ids = ids; shareState.list = list;
   if (!ids && !state.sel.size) return;
   shareState.tab = tab; $('#share-native').hidden = !navigator.share;
   track(tab === 'send' ? 'tasks-share-open' : tab === 'people' ? 'tasks-share-people' : 'tasks-download-open'); shareRefresh();
   const d = $('#share'); if (!d.open) d.showModal();
 }
 $('#bulk-share').addEventListener('click', () => openShare(cloudOn() && state.user ? 'people' : 'send'));
+/* Share a whole section: every open task in it, now and later */
+function openShareList(heading) {
+  const ids = state.tasks.filter((t) => t.heading === heading && !t.completed && !t.deletedAt).map((t) => t.id);
+  if (!ids.length && !listOf(heading)) { toast('Add a task to this list first'); return; }
+  openShare('people', ids, heading);
+}
 $('#bulk-dl').addEventListener('click', () => openShare('download'));
 $$('#share [data-stab]').forEach((b) => b.addEventListener('click', () => { shareState.tab = b.dataset.stab; shareRefresh(); }));
 $('#share-detail').addEventListener('change', shareRefresh);

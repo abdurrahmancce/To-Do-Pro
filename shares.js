@@ -22,7 +22,7 @@ const friendly = (e) => (e && e.code === 'permission-denied' ? 'Not allowed. Pub
 /* ---------------------------------------------------------
    People tab (inside the Share sheet)
    --------------------------------------------------------- */
-const P = { group: null, ctx: null, el: null, uid: null, friends: [], groups: [], people: new Map(), existing: null, msg: null, busy: false, log: [], offLog: null, wired: false };
+const P = { list: null, group: null, ctx: null, el: null, uid: null, friends: [], groups: [], people: new Map(), existing: null, msg: null, busy: false, log: [], offLog: null, wired: false };
 
 const once = (sub) => new Promise((res) => { let un = null, done = false; const fin = (v) => { if (done) return; done = true; setTimeout(() => un && un(), 0); res(v); }; un = sub((l) => fin(l), () => fin([])); if (done) un(); });
 
@@ -39,9 +39,11 @@ export async function renderPeople(el, ctx) {
   P.ctx = ctx; P.el = el; P.msg = null;
   el.innerHTML = '<p class="muted">Loading…</p>';
   try { await loadPeople(ctx); } catch (err) { P.msg = { t: friendly(err), ok: false }; }
-  const sh = ctx.tasks.length === 1 ? ctx.shareOf(ctx.tasks[0]) : null;
+  P.list = ctx.list || null;
+  const sh = !P.list && ctx.tasks.length === 1 ? ctx.shareOf(ctx.tasks[0]) : null;
   P.existing = sh || null;
   P.people = new Map(); P.group = sh && sh.groupId ? { id: sh.groupId, name: sh.groupName || 'Group' } : null;
+  if (P.list && P.list.cfg) { P.list.cfg.people.forEach((p) => P.people.set(p.uid, { name: p.name, view: P.list.cfg.viewers.includes(p.uid) })); P.group = P.list.cfg.group; }
   if (sh) sh.members.filter((m) => m !== ctx.user.uid).forEach((uid) => P.people.set(uid, { name: (sh.names && sh.names[uid]) || 'Friend', view: (sh.viewers || []).includes(uid) }));
   watchLog(sh);
   if (!P.wired) { P.wired = true; el.addEventListener('click', onPeopleClick); el.addEventListener('change', onPeopleChange); }
@@ -63,16 +65,17 @@ function drawPeople() {
   const gr = P.groups;
   const msg = P.msg ? `<div class="soc-msg ${P.msg.ok ? 'ok' : 'bad'}" role="status">${e(P.msg.t)}</div>` : '';
   el.innerHTML = `${msg}
-    <p class="muted">${n === 1 ? 'People you add can open this task, tick its steps, add steps and edit it.' : `The ${n} selected tasks are shared with the people you add.`} A reminder on a shared task rings on everyone's phone.</p>
-    <h4 class="sh-h">Who can open ${n === 1 ? 'this task' : 'these tasks'}</h4>
+    <p class="muted">${P.list ? `People you add see every task in the list \u201c${e(P.list.heading)}\u201d, now and whenever you add more to it. They can tick steps, add steps and edit the tasks. Tasks of this list that are already shared get the same people.` : `${n === 1 ? 'People you add can open this task, tick its steps, add steps and edit it.' : `The ${n} selected tasks are shared with the people you add.`} A reminder on a shared task rings on everyone's phone.`}</p>
+    <h4 class="sh-h">Who can open ${P.list ? 'this list' : n === 1 ? 'this task' : 'these tasks'}</h4>
     ${rows || '<p class="muted">Nobody yet. Add friends or a group below.</p>'}
     <h4 class="sh-h">Add friends</h4>
     <div class="sh-chips">${fr.length ? fr.map((f) => `<button type="button" class="sh-chip" data-addf="${e(f.uid)}">+ ${e(f.name)}</button>`).join('') : `<span class="muted">${P.friends.length ? 'All your friends are added.' : 'No friends yet. Add them in Account, Friends and groups.'}</span>`}</div>
     ${P.group ? `<div class="sh-ongroup"><span>On the task board of <strong>${e(P.group.name)}</strong></span><button type="button" class="btn btn-ghost sm" data-rmg="1">Remove from board</button></div>` : ''}
     ${gr.length ? `<h4 class="sh-h">Add a group</h4><div class="sh-chips">${gr.map((g) => `<button type="button" class="sh-chip" data-addg="${e(g.id)}" data-gname="${e(g.name)}">+ ${e(g.name)}</button>`).join('')}</div><p class="muted sh-small">A group adds the people who are in it today and puts the task on that group\u2019s task board. People who join later are not added automatically.</p>` : ''}
     <div class="sh-actions">
-      <button type="button" class="btn btn-primary" data-apply="1" ${P.busy ? 'disabled' : ''}>${ex ? 'Save changes' : `Share ${n} task${n === 1 ? '' : 's'}`}</button>
+      <button type="button" class="btn btn-primary" data-apply="1" ${P.busy ? 'disabled' : ''}>${ex || (P.list && P.list.cfg) ? 'Save changes' : P.list ? `Share this list (${n} task${n === 1 ? '' : 's'})` : `Share ${n} task${n === 1 ? '' : 's'}`}</button>
       ${ex ? '<button type="button" class="btn btn-ghost danger" data-stop="1">Stop sharing</button>' : ''}
+      ${P.list && P.list.cfg ? '<button type="button" class="btn btn-ghost danger" data-stoplist="1">Stop sharing this list</button>' : ''}
     </div>
     ${ex ? `<h4 class="sh-h">Activity</h4><div id="sp-log">${logHTML(P.log)}</div>` : ''}`;
 }
@@ -95,6 +98,12 @@ async function onPeopleClick(e) {
     } catch (err) { P.msg = { t: friendly(err), ok: false }; }
     return drawPeople();
   }
+  if (b.dataset.stoplist) {
+    if (!confirm('Stop sharing every task of this list? The people lose access to them.')) return;
+    P.busy = true; b.disabled = true;
+    try { await ctx.stopList(P.list.heading); ctx.toast('The list is not shared any more'); P.busy = false; ctx.close(); return; } catch (err) { P.msg = { t: friendly(err), ok: false }; }
+    P.busy = false; return drawPeople();
+  }
   if (b.dataset.apply || b.dataset.stop) {
     P.busy = true; b.disabled = true;
     try {
@@ -108,7 +117,8 @@ async function onPeopleClick(e) {
           if (cur) await ctx.cloud.updateShareMembers(cur.id, me, arr, viewers, P.group);
           else { const id = await ctx.cloud.createShare(me, ctx.myName, t, arr, viewers, P.group ? { groupId: P.group.id, groupName: P.group.name } : {}); ctx.attach(t, id); }
         }
-        ctx.toast(`Shared with ${arr.length} ${arr.length === 1 ? 'person' : 'people'}`); ctx.track('share-people');
+        if (P.list) ctx.saveList({ heading: P.list.heading, people: arr, viewers, group: P.group });
+        ctx.toast(P.list ? `The list is shared with ${arr.length} ${arr.length === 1 ? 'person' : 'people'}` : `Shared with ${arr.length} ${arr.length === 1 ? 'person' : 'people'}`); ctx.track('share-people');
       }
       P.busy = false;
       ctx.close();
@@ -121,7 +131,7 @@ async function onPeopleClick(e) {
 /* ---------------------------------------------------------
    The shared task editor (also used for the owner)
    --------------------------------------------------------- */
-const D = { ctx: null, id: null, gid: null, log: [], coms: [], off: null, offC: null, wired: false, mode: 'task', g: null };
+const D = { ctx: null, id: null, gid: null, log: [], coms: [], off: null, offC: null, offA: null, wired: false, mode: 'task', g: null };
 
 function dlg() { return $('#shared-task'); }
 function wire() {
@@ -132,7 +142,7 @@ function wire() {
   body.addEventListener('input', (e) => { if (e.target.id === 'st-ttl' || e.target.id === 'st-notes') queueText(); });
   $('#st-done').addEventListener('click', () => { flushText(); dlg().close(); });
   body.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.id === 'st-newstep') { e.preventDefault(); addStep(); } if (e.key === 'Enter' && e.target.id === 'st-cmt') { e.preventDefault(); sendComment(); } });
-  dlg().addEventListener('close', () => { flushText(); if (D.off) { D.off(); D.off = null; } if (D.offC) { D.offC(); D.offC = null; } D.id = null; D.gid = null; });
+  dlg().addEventListener('close', () => { flushText(); if (D.off) { D.off(); D.off = null; } if (D.offC) { D.offC(); D.offC = null; } if (D.offA) { D.offA(); D.offA = null; } D.id = null; D.gid = null; });
 }
 /* Title and notes save as you type (a short pause after the last key), on Done and when the window closes */
 let textTimer = null, textDirty = false;
@@ -175,6 +185,7 @@ const logHTML2 = (l) => (l.length ? l.map((x) => `<div class="sh-log"><span clas
 
 export async function openSharedTask(ctx, id, fromGroup) {
   D.ctx = ctx; D.id = id; D.mode = 'task'; D.back = fromGroup || null;
+  if (D.offA) { D.offA(); D.offA = null; }
   wire(); textDirty = false; status('idle', 'Changes save automatically');
   if (!dlg().open) dlg().showModal();
   watchTaskLog(id); watchComments(id);
@@ -184,7 +195,7 @@ export function refreshOpen() {
   if (!D.ctx || !dlg() || !dlg().open) return;
   const a = document.activeElement;
   if (a && (a.id === 'st-newstep' || a.id === 'st-title' || a.id === 'st-notes' || a.id === 'st-date' || a.id === 'st-cmt')) return; // never rebuild under somebody typing
-  if (D.mode === 'group' && D.g && D.g.form) return;
+  if (D.mode === 'group' && D.g && (D.g.form || D.g.annForm)) return;
   if (D.mode === 'task' && D.id) drawTask(); else if (D.mode === 'group' && !D.formOpenTyping) drawGroup();
 }
 const MAX_PH = 10, MAX_STEP_PH = 3;
@@ -289,8 +300,10 @@ function onChange(e) {
 export async function openGroup(ctx, gid, gname) {
   D.ctx = ctx; D.mode = 'group'; D.gid = gid; D.id = null;
   if (D.off) { D.off(); D.off = null; }
-  D.g = D.g && D.g.gid === gid ? D.g : { gid, name: gname || '', members: [], filter: 'all', form: false, msg: null };
+  D.g = D.g && D.g.gid === gid ? D.g : { gid, name: gname || '', members: [], filter: 'all', form: false, msg: null, anns: [], annForm: false, annAll: false };
   if (gname) D.g.name = gname;
+  if (D.offA) { D.offA(); D.offA = null; }
+  D.offA = ctx.cloud.subscribeAnnouncements(gid, (l) => { D.g.anns = l; if (D.mode === 'group' && D.gid === gid && !D.g.form && !D.g.annForm) drawGroup(); }, () => {});
   wire();
   if (!dlg().open) dlg().showModal();
   drawGroup();
@@ -309,6 +322,7 @@ function drawGroup() {
   const nameOf = (s) => (s.assignee ? ((s.names && s.names[s.assignee]) || 'Someone') + (s.assignee === me ? ' (you)' : '') : 'Everyone');
   const msg = g.msg ? `<div class="soc-msg ${g.msg.ok ? 'ok' : 'bad'}" role="status">${e(g.msg.t)}</div>` : '';
   body.innerHTML = `${msg}
+    ${noticesHTML()}
     <div class="sh-prog"><div class="muted">${g.members.length ? g.members.length + ' members' : 'Group'} · ${open.length} open task${open.length === 1 ? '' : 's'}</div>
       <div class="sh-prog-n"><strong>${done} of ${all.length}</strong> tasks done</div>
       <div class="sh-bar" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100" aria-label="Group progress"><i style="width:${pct}%"></i></div></div>
@@ -317,6 +331,27 @@ function drawGroup() {
       return `<button type="button" class="sh-trow" data-open="${e(s.id)}"><span class="sh-tt">${e(t.title)}</span><span class="sh-tm"><span class="sh-pill">${e(nameOf(s))}</span>${t.date ? `<span class="sh-pill${t.date < td ? ' bad' : ''}">${e(t.date)}</span>` : ''}${n ? `<span class="sh-pill">${d}/${n} steps</span>` : ''}${t.alarm ? '<span class="sh-pill warn">Reminder</span>' : ''}</span></button>`; }).join('') || `<p class="muted">${all.length ? 'No tasks match this filter.' : 'No tasks yet. Add the first one below.'}</p>`}</div>
         ${g.form ? formHTML() : '<div class="sh-actions"><button type="button" class="btn btn-primary" data-gnew="1">New group task</button></div>'}`;
   if (!body._gwired) { body._gwired = true; body.addEventListener('click', onGroupClick); }
+}
+/* ---------- notices from the group's owner ---------- */
+const isGroupOwner = () => { const me = D.ctx.user.uid; return D.g.members.some((m) => m.uid === me && m.role === 'owner'); };
+function noticeHTML(a, owner) {
+  const e = D.ctx.esc;
+  return `<div class="sh-notice${a.pinned ? ' pinned' : ''}"><div class="sh-nmeta">${a.pinned ? '<span class="sh-pill warn">Pinned</span>' : ''}<strong>${e(a.byName || 'Admin')}</strong><span class="muted">\u00b7 ${ago(a.at)}</span></div>
+    <div class="sh-ntext">${e(a.text)}</div>
+    ${owner ? `<div class="sh-nact"><button type="button" class="sh-cx" data-annpin="${e(a.id)}" data-val="${a.pinned ? '0' : '1'}">${a.pinned ? 'Unpin' : 'Pin to top'}</button><button type="button" class="sh-cx" data-anndel="${e(a.id)}" aria-label="Delete this notice">Delete</button></div>` : ''}</div>`;
+}
+function noticesHTML() {
+  const g = D.g, owner = isGroupOwner(), all = [...g.anns].sort((a, b) => (b.pinned - a.pinned) || (b.at - a.at));
+  if (!all.length && !owner && !g.annForm) return '';
+  const shown = g.annAll ? all : all.slice(0, 3);
+  const form = g.annForm ? `<div class="soc-card sh-form"><label class="sh-l" for="an-text">Notice for every member</label>
+      <textarea id="an-text" rows="3" maxlength="600" placeholder="For example: Meeting moved to Friday 6 PM"></textarea>
+      <label class="share-opt"><input type="checkbox" id="an-pin" checked> Pin it to the top</label>
+      <label class="share-opt"><input type="checkbox" id="an-notify" checked> Send a notification to the members</label>
+      <div class="sh-actions"><button type="button" class="btn btn-primary" data-annpost="1">Post notice</button><button type="button" class="btn btn-ghost" data-anncancel="1">Cancel</button></div></div>` : '';
+  return `<section class="sh-notices" aria-label="Group notices"><div class="sh-nhead"><h4 class="sh-h">Notices</h4>${owner && !g.annForm ? '<button type="button" class="btn btn-ghost sm" data-annnew="1">Post a notice</button>' : ''}</div>
+    ${form}${shown.map((a) => noticeHTML(a, owner)).join('') || (owner && !g.annForm ? '<p class="muted">No notices yet. Post one to tell every member something important.</p>' : '')}
+    ${all.length > 3 ? `<button type="button" class="btn btn-ghost sm" data-annall="1">${g.annAll ? 'Show fewer' : `Show all ${all.length}`}</button>` : ''}</section>`;
 }
 function formHTML() {
   const e = D.ctx.esc, me = D.ctx.user.uid;
@@ -333,6 +368,24 @@ function formHTML() {
 async function onGroupClick(e) {
   const b = e.target.closest('button'); if (!b) return;
   const { ctx } = D, g = D.g;
+  if (b.dataset.annnew) { g.annForm = true; g.msg = null; drawGroup(); const t = $('#an-text'); if (t) t.focus(); return; }
+  if (b.dataset.anncancel) { g.annForm = false; return drawGroup(); }
+  if (b.dataset.annall) { g.annAll = !g.annAll; return drawGroup(); }
+  if (b.dataset.annpin) { ctx.cloud.pinAnnouncement(g.gid, b.dataset.annpin, b.dataset.val === '1').catch((err) => ctx.toast(friendly(err))); return; }
+  if (b.dataset.anndel) { if (confirm('Delete this notice?')) ctx.cloud.deleteAnnouncement(g.gid, b.dataset.anndel).catch((err) => ctx.toast(friendly(err))); return; }
+  if (b.dataset.annpost) {
+    const text = ($('#an-text').value || '').trim();
+    if (!text) { g.msg = { t: 'Write the notice first.', ok: false }; drawGroup(); return; }
+    const pin = $('#an-pin').checked, notify = $('#an-notify').checked, me = ctx.user.uid;
+    b.disabled = true;
+    try {
+      await ctx.cloud.postAnnouncement(g.gid, me, ctx.myName, text, pin);
+      ctx.track('group-notice');
+      if (notify) await Promise.all(g.members.filter((m) => m.uid !== me).slice(0, 30).map((m) => ctx.cloud.sendAnnouncementNotice(g.gid, me, ctx.myName, m.uid, g.name, `${ctx.myName}: ${text.slice(0, 140)}`).catch(() => {})));
+      g.annForm = false; g.msg = { t: notify ? 'Notice posted. The members are being notified.' : 'Notice posted.', ok: true };
+    } catch (err) { g.msg = { t: friendly(err), ok: false }; g.annForm = true; }
+    drawGroup(); return;
+  }
   if (b.dataset.gf) { g.filter = b.dataset.gf; return drawGroup(); }
   if (b.dataset.open) return openSharedTask(ctx, b.dataset.open, g.gid);
   if (b.dataset.gnew) { g.form = true; g.msg = null; drawGroup(); const i = $('#gt-title'); if (i) i.focus(); return; }

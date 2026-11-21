@@ -1301,7 +1301,7 @@ img.missing { visibility: hidden; }
 .share-opt input { width: 18px; height: 18px; accent-color: var(--accent); }
 .share-note { font-size: 12.5px; margin: 8px 0 0; }
 .share-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 6px; }
-#share .seg { display: grid; grid-template-columns: 1fr 1fr; }
+#share .seg { display: grid; grid-template-columns: repeat(3, 1fr); }
 .share-grid .btn { min-height: 44px; justify-content: center; }
 .share-grid .btn[hidden] { display: none; }
 .share-grid #share-native { grid-column: 1 / -1; }
@@ -1429,3 +1429,23 @@ div > .sh-thumbs:first-child, h4 + .sh-thumbs { margin-left: 0; }
 .sh-ct { margin-top: 2px; font-size: 14.5px; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; }
 .sh-cx { margin-left: auto; border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 12px; min-height: 32px; padding: 0 6px; cursor: pointer; border-radius: 8px; }
 .sh-cx:hover, .sh-cx:focus-visible { color: var(--p-high); background: var(--surface); }
+
+/* ---------- shared list button on a section header ---------- */
+.group { position: relative; }
+.gh-share { position: absolute; top: -4px; right: 0; display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 12px; border: 0; border-radius: 999px; background: transparent; color: var(--muted); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.gh-share .i { width: 15px; height: 15px; }
+.gh-share:hover, .gh-share:focus-visible { background: var(--surface-2); color: var(--text); }
+.gh-share.on { color: var(--accent-text); }
+.group.collapsed .gh-share { top: -4px; }
+
+/* ---------- group notices ---------- */
+.sh-notices { display: flex; flex-direction: column; gap: 8px; }
+.sh-nhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.sh-nhead .sh-h { margin: 0; }
+.sh-notice { padding: 10px 12px; border-radius: 14px; background: var(--surface-2); border: 1px solid var(--border); }
+.sh-notice.pinned { border-color: color-mix(in srgb, #f59e0b 55%, var(--border)); background: color-mix(in srgb, #f59e0b 9%, var(--surface-2)); }
+.sh-nmeta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 13px; }
+.sh-ntext { margin-top: 4px; font-size: 14.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.sh-nact { display: flex; gap: 4px; margin-top: 4px; }
+.sh-nact .sh-cx { margin-left: 0; }
+#shared-task textarea#an-text { min-height: 90px; }

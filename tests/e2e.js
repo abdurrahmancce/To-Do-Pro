@@ -9,6 +9,12 @@ module.exports = async function run({ BASE, ROOT, OUT, PORT, marker }) {
   const results = [];
   const T = async (name, fn) => { try { const r = await fn(); results.push([r === true ? 'PASS' : 'FAIL', name, r === true ? '' : String(r)]); } catch (e) { results.push(['FAIL', name, String(e.message).split('\n')[0]]); } };
   const FAKE = fs.readFileSync(path.join(__dirname, 'fakecloud.js'), 'utf8');
+  // The "What's new" popup would cover the page in every test, so each test says it has seen the current announcement.
+  const SRC = fs.readFileSync(path.join(ROOT, 'script.js'), 'utf8');
+  const SEEN = (SRC.match(/APP_UPDATE = \{ id: '([^']+)'/) || [])[1] || 'x';
+  const histDates = [...SRC.matchAll(/^\s*\["(\d{4}-\d{2}-\d{2})", "/gm)].map((m) => m[1]).sort();
+  const nice = (d) => new Date(d + 'T00:00:00Z').toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' });
+  const LATEST = nice(histDates[histDates.length - 1]);
   const CFG = 'window.FIREBASE_CONFIG={apiKey:"x"};window.FIREBASE_VAPID_KEY="";window.WORKER_URL="";';
 
 async function newPage(b, { vp = { width: 1280, height: 800 }, cloud = false, seed = null, user = false } = {}) {
@@ -24,7 +30,7 @@ async function newPage(b, { vp = { width: 1280, height: 800 }, cloud = false, se
   } else {
     await p.route('**/firebase-config.js', (r) => r.fulfill({ contentType: 'text/javascript', body: 'window.FIREBASE_CONFIG={};' }));
   }
-  await p.addInitScript(() => { try { localStorage.setItem('tp-seen-update', '2026-10-24-photos'); if (!sessionStorage.getItem('__tour')) localStorage.setItem('tp-tour-done', '1'); } catch (e) {} }); // tour is tested separately
+  await p.addInitScript((seen) => { try { localStorage.setItem('tp-seen-update', seen); if (!sessionStorage.getItem('__tour')) localStorage.setItem('tp-tour-done', '1'); } catch (e) {} }, SEEN); // tour is tested separately
   await p.addInitScript(() => { try { if (!localStorage.getItem('tp-groupby')) localStorage.setItem('tp-groupby', 'section'); } catch {} }); // legacy tests assume section grouping
   if (seed) await p.addInitScript(([k, v]) => { if (!localStorage.getItem('__seeded')) { localStorage.setItem('__seeded', '1'); localStorage.setItem(k, v); } }, [seed.key, JSON.stringify(seed.value)]);
   await p.goto(BASE + '/'); await p.waitForTimeout(500);
@@ -78,10 +84,11 @@ const stored = (p, k = 'tasks-pro') => p.evaluate((k) => JSON.parse(localStorage
   await T('keyboard shortcuts n and /', async () => { await p.click('.nav-item[data-view="all"]'); await p.keyboard.press('n'); await p.waitForTimeout(200); const a = await p.isVisible('#editor[open]'); await p.keyboard.press('Escape'); return a; });
   await T('bulk select + delete + undo', async () => {
     await p.click('.nav-item[data-view="all"]'); for (const t of ['ba', 'bb']) { await p.fill('#q-title', t); await p.press('#q-title', 'Enter'); await p.waitForTimeout(150); }
+    const before = (await stored(p)).filter((t) => t.deletedAt).length; // earlier tests may have left tasks in the trash
     await p.click('#btn-select'); await p.click('#bulk-all'); await p.click('#bulk-del'); await p.waitForTimeout(200);
     const trashed = (await stored(p)).filter((t) => t.deletedAt).length;
-    await p.click('.toast button'); await p.waitForTimeout(300);
-    const after = (await stored(p)).filter((t) => t.deletedAt).length; return (trashed > 0 && after === 0) || `trashed=${trashed} after=${after}`;
+    await p.locator('.toast button').last().click(); await p.waitForTimeout(300); // the newest toast: older ones may still be on screen
+    const after = (await stored(p)).filter((t) => t.deletedAt).length; return (trashed > before && after === before) || `before=${before} trashed=${trashed} after=${after}`;
   });
   await T('no console errors during CRUD', async () => p.errs.length === 0 || p.errs.join(' | '));
   await p.context().close();
@@ -273,7 +280,7 @@ const stored = (p, k = 'tasks-pro') => p.evaluate((k) => JSON.parse(localStorage
     await p.route('**/firebase-config.js', (r) => r.fulfill({ contentType: 'text/javascript', body: 'window.FIREBASE_CONFIG={};' }));
     await p.route('**/analytics.js', async (r) => { const t = fs.readFileSync(path.join(ROOT, 'analytics.js'), 'utf8').replace("window.GOATCOUNTER_CODE = '';", "window.GOATCOUNTER_CODE = 'demo-site';"); r.fulfill({ contentType: 'text/javascript', body: t }); });
     await p.route('https://gc.zgo.at/count.js', (r) => r.fulfill({ contentType: 'text/javascript', body: "window.goatcounter = window.goatcounter || {}; window.goatcounter.count = function (o) { (window.__hits = window.__hits || []).push(o.path); };" }));
-    await p.addInitScript(() => { try { localStorage.setItem('tp-seen-update', '2026-10-24-photos'); } catch (e) { /* ignore */ } });
+    await p.addInitScript((seen) => { try { localStorage.setItem('tp-seen-update', seen); } catch (e) { /* ignore */ } }, SEEN);
     await p.goto(BASE + '/'); await p.waitForTimeout(500);
     await T('analytics: with a site code, feature events are counted and task text is never sent', async () => {
       await p.fill('#q-title', 'my private task'); await p.press('#q-title', 'Enter'); await p.waitForTimeout(400);
@@ -289,7 +296,7 @@ const stored = (p, k = 'tasks-pro') => p.evaluate((k) => JSON.parse(localStorage
   {
     const ctx = await b.newContext(); const p = await ctx.newPage(); const url = `http://todo.test:${PORT}/`;
     await p.route('**/firebase-config.js', (r) => r.fulfill({ contentType: 'text/javascript', body: 'window.FIREBASE_CONFIG={};' }));
-    await p.addInitScript(() => { try { localStorage.setItem('tp-seen-update', '2026-10-24-photos'); } catch (e) { /* ignore */ } });
+    await p.addInitScript((seen) => { try { localStorage.setItem('tp-seen-update', seen); } catch (e) { /* ignore */ } }, SEEN);
     await T('service worker: installs and takes control', async () => {
       marker.value = 1; await p.goto(url); await p.evaluate(() => navigator.serviceWorker.ready); await p.waitForTimeout(1500); await p.reload(); await p.waitForTimeout(800);
       return (await p.evaluate(() => !!navigator.serviceWorker.controller && window.__marker === 1)) || 'not controlled or wrong version';
@@ -311,7 +318,7 @@ const stored = (p, k = 'tasks-pro') => p.evaluate((k) => JSON.parse(localStorage
     await uh.evaluate(() => document.querySelector('#btn-history').click());
     await uh.waitForSelector('#history[open]');
     const r = await uh.evaluate(() => { const li = [...document.querySelectorAll('.hist-list li')]; return { n: li.length, first: li[0].textContent, last: li[li.length - 1].textContent, dates: li.every((x) => /\d{2} \w{3} \d{4}/.test(x.textContent)) }; });
-    return (r.n >= 20 && r.dates && /01 May 2026/.test(r.first) && /24 Oct 2026/.test(r.last)) || JSON.stringify(r).slice(0, 200);
+    return (r.n >= 20 && r.dates && /01 May 2026/.test(r.first) && r.last.includes(LATEST)) || JSON.stringify(r).slice(0, 200);
   });
   await T('future updates tab lists planned items', async () => {
     await uh.click('#history [data-htab="future"]');
@@ -339,7 +346,7 @@ const stored = (p, k = 'tasks-pro') => p.evaluate((k) => JSON.parse(localStorage
   await T('What\u2019s new lists updates by date, newest first', async () => {
     await uh.evaluate(() => document.querySelector('#btn-whatsnew').click()); await uh.waitForSelector('#whatsnew[open]');
     const h = await uh.$$eval('#wn-list h3', (e) => e.map((x) => x.textContent)); await uh.click('#wn-ok');
-    return (h.length >= 5 && /24 Oct 2026/.test(h[0]) && /15 Oct 2026/.test(h[h.length - 1])) || h.join('|');
+    return (h.length >= 5 && h[0].includes(LATEST) && /15 Oct 2026/.test(h[h.length - 1])) || h.join('|');
   });
   await T('update history: no errors', async () => uh.errs.length === 0 || uh.errs.join('|'));
   await uh.context().close();
@@ -499,16 +506,15 @@ const stored = (p, k = 'tasks-pro') => p.evaluate((k) => JSON.parse(localStorage
   {
     const fp = await newPage(b, { cloud: true, user: true });
     await fp.waitForTimeout(400);
-    await T('social: opens from Account and shows my friend code', async () => {
-      await fp.evaluate(() => document.querySelector('#account').showModal());
+    await T('social: opens from the sidebar and shows my friend code', async () => {
       await fp.click('#nav-friends'); await fp.waitForSelector('#social[open] .soc-code');
       return /^TEST-[A-Z0-9]{4}$/.test(await fp.textContent('.soc-code'));
     });
     await T('social: add a friend by code, then they accept', async () => {
       await fp.fill('#soc-add', 'rafi-2345'); await fp.click('[data-act=add-friend]');
       await fp.waitForSelector('.soc-msg.ok');
-      const waiting = /waiting for them/.test(await fp.textContent('#social-body'));
-      return waiting;
+      await fp.waitForFunction(() => /waiting for them/.test(document.querySelector('#social-body').textContent)); // the list follows a moment later
+      return true;
     });
     await T('social: unknown code gives a clear message', async () => {
       await fp.fill('#soc-add', 'ZZZZ9999'); await fp.click('[data-act=add-friend]');
@@ -595,7 +601,6 @@ const stored = (p, k = 'tasks-pro') => p.evaluate((k) => JSON.parse(localStorage
   {
     const cp = await newPage(b, { cloud: true, user: true });
     await cp.waitForTimeout(400);
-    cp.on('dialog', (d) => d.accept());
     await cp.click('#nav-friends'); await cp.waitForSelector('#social[open] #soc-gname');
     await cp.fill('#soc-gname', 'Crew'); await cp.click('[data-act=create-group]'); await cp.waitForSelector('.soc-group .soc-detail');
     const gid = await cp.evaluate(() => { const s = window.__social; const g = [...s.grp.keys()][0]; s.gm.get(g).set('u2', { name: 'Rafi', role: 'member', joinedAt: 2 }); return g; });
@@ -629,6 +634,98 @@ const stored = (p, k = 'tasks-pro') => p.evaluate((k) => JSON.parse(localStorage
     });
     await T('comments: no page errors', async () => cp.errs.length === 0 || cp.errs.join(';'));
     await cp.context().close();
+  }
+
+  // ---------- shared lists (a whole section) ----------
+  {
+    const now = new Date().toISOString();
+    const lt = (id, title, heading) => ({ id, title, heading, createdAt: now, updatedAt: now, order: 1 });
+    const lp = await newPage(b, { cloud: true, user: true, seed: { key: 'tasks-pro', value: [lt('l1', 'Buy milk', 'Home'), lt('l2', 'Fix the tap', 'Home'), lt('l3', 'Quarterly report', 'Work')] } });
+    await lp.waitForTimeout(500);
+    await lp.evaluate(() => { window.__social.fships.set('u1_u2', { members: ['u1', 'u2'], requester: 'u2', status: 'accepted' }); });
+    await T('list: a section header offers Share list', async () => {
+      await lp.waitForSelector('.group [data-sharelist="Home"]'); return /Share list/.test(await lp.textContent('[data-sharelist="Home"]'));
+    });
+    await T('list: sharing a section shares every task in it and only those', async () => {
+      await lp.click('[data-sharelist="Home"]'); await lp.waitForSelector('#share[open] [data-addf=u2]');
+      if (!/Home/.test(await lp.textContent('#share-title'))) return 'title ' + await lp.textContent('#share-title');
+      await lp.click('[data-addf=u2]'); await lp.click('[data-apply]');
+      await lp.waitForFunction(() => window.__shares.shares.size === 2);
+      const titles = await lp.evaluate(() => [...window.__shares.shares.values()].map((x) => x.task.title).sort().join('|'));
+      return titles === 'Buy milk|Fix the tap' || titles;
+    });
+    await T('list: the section header shows Shared list and the setting is kept', async () => {
+      await lp.waitForFunction(() => /Shared list/.test(document.querySelector('[data-sharelist="Home"]').textContent));
+      const kept = await lp.evaluate(() => JSON.parse(localStorage.getItem('tp-shared-lists') || '[]'));
+      return kept.length === 1 && kept[0].heading === 'Home' && kept[0].people[0].uid === 'u2';
+    });
+    await T('list: a task added to the section later joins the list by itself', async () => {
+      await lp.click('#btn-new-side'); await lp.waitForSelector('#editor[open]');
+      await lp.fill('#f-title', 'Walk the dog'); await lp.fill('#f-heading', 'Home'); await lp.click('#f-save');
+      await lp.waitForFunction(() => window.__shares.shares.size === 3, null, { timeout: 6000 });
+      const sh = await lp.evaluate(() => [...window.__shares.shares.values()].find((x) => x.task.title === 'Walk the dog'));
+      return !!sh && sh.members.includes('u2');
+    });
+    await T('list: a task in another section is not shared', async () => {
+      await lp.click('#btn-new-side'); await lp.waitForSelector('#editor[open]');
+      await lp.fill('#f-title', 'Plan the quarter'); await lp.fill('#f-heading', 'Work'); await lp.click('#f-save'); await lp.waitForTimeout(800);
+      return (await lp.evaluate(() => window.__shares.shares.size)) === 3;
+    });
+    await T('list: stopping one task keeps it out of the list', async () => {
+      await lp.click('.task:has-text("Buy milk") .chip.sharedc'); await lp.waitForSelector('#share-people [data-stop]'); await lp.click('[data-stop]');
+      await lp.waitForFunction(() => window.__shares.shares.size === 2);
+      await lp.click('.task:has-text("Buy milk") .t-title'); await lp.waitForSelector('#editor[open]'); await lp.fill('#f-notes', 'edited'); await lp.click('#f-save'); await lp.waitForTimeout(900);
+      return (await lp.evaluate(() => window.__shares.shares.size)) === 2;
+    });
+    await T('list: Stop sharing this list removes every share of the section', async () => {
+      await lp.click('[data-sharelist="Home"]'); await lp.waitForSelector('#share-people [data-stoplist]'); await lp.click('[data-stoplist]');
+      await lp.waitForFunction(() => window.__shares.shares.size === 0);
+      await lp.waitForFunction(() => /Share list/.test(document.querySelector('[data-sharelist="Home"]').textContent));
+      return (await lp.evaluate(() => localStorage.getItem('tp-shared-lists'))) === '[]';
+    });
+    await T('list: no page errors', async () => lp.errs.length === 0 || lp.errs.join(';'));
+    await lp.context().close();
+  }
+
+  // ---------- group notices ----------
+  {
+    const np = await newPage(b, { cloud: true, user: true });
+    await np.waitForTimeout(400);
+    await np.click('#nav-friends'); await np.waitForSelector('#social[open] #soc-gname');
+    await np.fill('#soc-gname', 'Crew'); await np.click('[data-act=create-group]'); await np.waitForSelector('.soc-group .soc-detail');
+    const gid = await np.evaluate(() => { const s = window.__social; const g = [...s.grp.keys()][0]; s.gm.get(g).set('u2', { name: 'Rafi', role: 'member', joinedAt: 2 }); return g; });
+    await T('notice: the owner posts a pinned notice and the members are notified', async () => {
+      await np.click('[data-act=open-tasks]'); await np.waitForSelector('#shared-task[open] [data-annnew]');
+      await np.click('[data-annnew]'); await np.fill('#an-text', 'Meeting moved to Friday 6 PM'); await np.click('[data-annpost]');
+      await np.waitForSelector('.sh-notice.pinned');
+      const n = await np.evaluate(() => [...window.__shares.notices.values()].filter((x) => x.kind === 'announcement').map((x) => [x.toUid, x.shareId, x.title, x.body]));
+      return (n.length === 1 && n[0][0] === 'u2' && n[0][2] === 'Crew' && /Friday 6 PM/.test(n[0][3])) || JSON.stringify(n);
+    });
+    await T('notice: pin, unpin and delete work for the owner', async () => {
+      await np.click('[data-annpin]'); await np.waitForFunction(() => !document.querySelector('.sh-notice.pinned'));
+      await np.click('[data-annpin]'); await np.waitForSelector('.sh-notice.pinned');
+      await np.click('[data-anndel]'); await np.waitForFunction(() => !document.querySelector('.sh-notice')); return true;
+    });
+    await T('notice: a notice without a push can be posted too', async () => {
+      await np.click('[data-annnew]'); await np.fill('#an-text', 'Quiet note'); await np.uncheck('#an-notify'); await np.click('[data-annpost]');
+      await np.waitForSelector('.sh-notice'); return (await np.evaluate(() => [...window.__shares.notices.values()].filter((x) => x.kind === 'announcement').length)) === 1;
+    });
+    await T('notice: a notification tap opens that group board', async () => {
+      await np.keyboard.press('Escape'); await np.waitForTimeout(200);
+      await np.evaluate((g) => navigator.serviceWorker.dispatchEvent(new MessageEvent('message', { data: { type: 'open-share', id: g, what: 'announcement', name: 'Crew' } })), gid);
+      await np.waitForSelector('#shared-task[open] .sh-notice'); return /Quiet note/.test(await np.textContent('.sh-notice'));
+    });
+    await np.keyboard.press('Escape');
+    const rg = await np.evaluate(() => window.__social.rafiGroup('Rafi Club'));
+    await T('notice: a member reads notices but cannot post, pin or delete', async () => {
+      await np.evaluate(([g]) => window.__social.rafiNotice(g, 'Welcome to the club', true), [rg]);
+      await np.evaluate((g) => navigator.serviceWorker.dispatchEvent(new MessageEvent('message', { data: { type: 'open-share', id: g, what: 'announcement', name: 'Rafi Club' } })), rg);
+      await np.waitForSelector('#shared-task[open] .sh-notice');
+      await np.waitForFunction(() => /Welcome to the club/.test(document.querySelector('.sh-notices').innerText));
+      return !(await np.$('[data-annnew]')) && !(await np.$('[data-annpin]')) && !(await np.$('[data-anndel]'));
+    });
+    await T('notice: no page errors', async () => np.errs.length === 0 || np.errs.join(';'));
+    await np.context().close();
   }
 
   // ---------- static checks ----------
