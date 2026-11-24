@@ -7,6 +7,7 @@
 import { parseQuick, fmtDay, fmtTime } from './quickparse.js';
 import { isHabit, completeHabit, streakOf, weekStats } from './habits.js';
 import * as ph from './photos.js';
+import { merge3, moveCursor } from './merge.js';
 
 const LS = {
   local: 'tasks-pro',           // local-only task list (same key as the old version)
@@ -311,6 +312,7 @@ function notifyShare(sh, kind, text, delayMs) {
   (sh.members || []).filter((m) => m !== me).forEach((to) => cloud.sendNotice(sh.id, me, myName(), to, kind, title, text, delayMs).catch(() => {}));
 }
 const changeText = (lines) => (lines.length ? `${myName()} ${lines[0]}${lines.length > 1 ? ` (+${lines.length - 1} more)` : ''}` : '');
+const shareBase = new Map(); // shareId -> { title, notes } the owner's device last agreed on with the share
 /* Owner side: send this task's current content into its share */
 async function pushShare(task) {
   const sh = shareOf(task);
@@ -323,7 +325,19 @@ async function pushShare(task) {
     picBusy.add('up' + sh.id + pid);
     try { const d = await ph.photoURL(pid); if (d && ph.validPhotoData(d)) { await cloud.saveSharePhoto(sh.id, me, pid, { d }); up.push(pid); } } catch (e) { onCloudError(e); } finally { picBusy.delete('up' + sh.id + pid); }
   }
-  cloud.pushShareTask(task.shareId, me, myName(), task, quiet(task.shareId), up).then((r) => { task.shareRev = r.rev; notifyShare(sh, 'change', changeText(describeChange(r.before, r.after)), 20000); }).catch(onCloudError);
+  // What the owner's device last saw of the shared text: if somebody changed it meanwhile, both changes are kept
+  const base = shareBase.get(sh.id) || { title: sh.task.title || '', notes: sh.task.notes || '' };
+  const mine = { title: task.title || '', notes: task.notes || '' };
+  cloud.editShare(task.shareId, me, myName(), (x) => {
+    const f = cloud.shareFields(task);
+    f.notes = merge3(base.notes, mine.notes, x.notes || '').slice(0, 20000);
+    f.title = merge3(base.title, mine.title, x.title || '', { prefer: 'mine' }).slice(0, 200) || mine.title;
+    return f;
+  }, quiet(task.shareId), up).then((r) => {
+    task.shareRev = r.rev; shareBase.set(sh.id, { title: r.after.title || '', notes: r.after.notes || '' });
+    if ((r.after.notes || '') !== mine.notes || (r.after.title || '') !== mine.title) upsert({ ...mergeShareTask(task, r.after), shareRev: r.rev }, { silent: true, noShare: true }); // the merged text comes back to the owner's own task
+    notifyShare(sh, 'change', changeText(describeChange(r.before, r.after)), 20000);
+  }).catch(onCloudError);
 }
 /* Owner side: pictures of a task shared before pictures were supported (or whose upload failed) go into the share once per session */
 const picTried = new Set();
@@ -347,7 +361,27 @@ function mergeShareTask(t, x) {
     subtasks: (x.subtasks || []).map((s) => ({ id: s.id, text: s.text, done: !!s.done, photos: Array.isArray(s.photos) ? s.photos : keep.get(s.id)?.photos || [] })),
   });
 }
-function applyShareToTask(t, sh) { const n = mergeShareTask(t, sh.task); n.shareRev = sh.rev || 0; upsert(n, { silent: true, noShare: true }); pullSharePhotos(sh, true); }
+/* A field's new text without moving the cursor of the person typing in it */
+function setFieldKeepCursor(el, value) {
+  if (!el || el.value === value) return;
+  const old = el.value, a = el.selectionStart, e = el.selectionEnd, had = document.activeElement === el;
+  el.value = value;
+  if (had) { try { el.setSelectionRange(moveCursor(old, value, a), moveCursor(old, value, e)); } catch { /* not a text field */ } }
+}
+function applyShareToTask(t, sh) {
+  const n = mergeShareTask(t, sh.task), base = shareBase.get(sh.id), x = sh.task;
+  // the owner may be typing in the editor right now: what is in the form counts as "mine", and the other person's change goes into the form too
+  const inEditor = editor.open && state.editingId === t.id;
+  const mineNotes = inEditor ? F.notes.value.trim() : (t.notes || ''), mineTitle = inEditor ? F.title.value.trim() : (t.title || '');
+  // the owner typed something that is not pushed yet: keep it and add the other person's change
+  if (base && mineNotes !== base.notes) n.notes = merge3(base.notes, mineNotes, x.notes || '').slice(0, 20000);
+  if (base && mineTitle !== base.title) n.title = merge3(base.title, mineTitle, x.title || '', { prefer: 'mine' }).slice(0, 200) || t.title;
+  n.shareRev = sh.rev || 0;
+  shareBase.set(sh.id, { title: x.title || '', notes: x.notes || '' });
+  const pending = (n.notes || '') !== (x.notes || '') || (n.title || '') !== (x.title || '');
+  if (inEditor) { setFieldKeepCursor(F.notes, n.notes || ''); setFieldKeepCursor(F.title, n.title || ''); }
+  upsert(n, { silent: true, noShare: !pending }); pullSharePhotos(sh, true);
+}
 /* Pictures of a shared task: make every one available on this device (the owner also keeps them in the account) */
 const picBusy = new Set();
 async function sharePhoto(sh, pid, keep) {
@@ -389,6 +423,7 @@ function onShares(docs, meta) {
     if (sh.ownerUid !== me) continue;
     const t = state.tasks.find((x) => x.shareId === sh.id);
     if (!t) continue;
+    if (!shareBase.has(sh.id) && (sh.rev || 0) <= (t.shareRev || 0)) shareBase.set(sh.id, { title: sh.task.title || '', notes: sh.task.notes || '' });
     if (sh.updatedBy !== me && (sh.rev || 0) > (t.shareRev || 0)) applyShareToTask(t, sh);
     else if ((sh.rev || 0) > (t.shareRev || 0)) t.shareRev = sh.rev;
     if (!meta.fromCache) backfillSharePics(sh, t);
@@ -2411,6 +2446,7 @@ const UPDATE_HISTORY = [ // [date, title, detail], oldest first
   ["2026-11-15", "Friends and groups in the menu", "Friends and groups now has its own place: a Friends & groups item in the sidebar on computers and an icon in the header on phones. Calendar, Trash, Weekly summary and the theme switch are in a small More menu on phones."],
   ["2026-11-15", "Comments, notifications and late joiners", "Write comments on a shared task (everyone who can open it can comment, even view-only people). When someone changes a shared task or writes a comment, a notification reaches your phones, and you can switch this off under Account. People who join a group later now find the old tasks on its board."],
   ["2026-11-22", "Shared lists and group notices", "Share a whole section as a list: tap Share list on a section header, pick friends or a group board, and every task in it is shared, including tasks you add to that section later. Group owners can now post notices that every member sees at the top of the group board, pin the important ones and send a notification to the members. Tapping the notification opens the group."],
+  ["2026-11-24", "No more lost text when two people edit", "If you and someone else change the same title or notes at the same time, both changes are now kept. Different parts of the text are combined; if you both changed the same words, the other person\u2019s version stays and your words are added below it. Your cursor stays where it was."],
 ];
 const FUTURE_UPDATES = [ // [status, title, detail]
   ["Planned", "More snooze choices", "Snooze from the notification until tomorrow or next week."],
@@ -2446,7 +2482,7 @@ $$('#history [data-htab]').forEach((b) => b.addEventListener('click', () => rend
 $('#hist-ok').addEventListener('click', () => $('#history').close());
 
 /* ---------- What's new (announcement shown once per update) ---------- */
-const APP_UPDATE = { id: '2026-11-22-lists-notices', label: 'Latest update: 22 November 2026' };
+const APP_UPDATE = { id: '2026-11-24-text-merge', label: 'Latest update: 24 November 2026' };
 function renderWhatsNew() {
   $('#wn-ver').textContent = APP_UPDATE.label;
   const since = '2026-10-15', days = new Map();

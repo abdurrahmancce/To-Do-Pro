@@ -5,6 +5,7 @@
      openSharedTask the editor for a task somebody shares with you (or one you share), with the activity log
      openGroup      the task board of one group (progress, filters, new group task)
    ===================================================== */
+import { merge3, moveCursor } from './merge.js';
 const $ = (s, r = document) => r.querySelector(s);
 const initial = (n) => String(n || '?').trim().charAt(0).toUpperCase() || '?';
 const rid = () => Math.random().toString(36).slice(2, 10);
@@ -131,7 +132,7 @@ async function onPeopleClick(e) {
 /* ---------------------------------------------------------
    The shared task editor (also used for the owner)
    --------------------------------------------------------- */
-const D = { ctx: null, id: null, gid: null, log: [], coms: [], off: null, offC: null, offA: null, wired: false, mode: 'task', g: null };
+const D = { ctx: null, id: null, gid: null, log: [], coms: [], off: null, offC: null, offA: null, wired: false, mode: 'task', g: null, base: { title: '', notes: '' } };
 
 function dlg() { return $('#shared-task'); }
 function wire() {
@@ -151,12 +152,48 @@ function queueText() {
   textDirty = true; status('saving', 'Saving…');
   clearTimeout(textTimer); textTimer = setTimeout(flushText, 700);
 }
+/* Set a field to a new value without throwing the cursor around */
+function setKeepCursor(el, value) {
+  if (el.value === value) return;
+  const old = el.value, a = el.selectionStart, b = el.selectionEnd, had = document.activeElement === el;
+  el.value = value;
+  if (had) { try { el.setSelectionRange(moveCursor(old, value, a), moveCursor(old, value, b)); } catch { /* not a text field */ } }
+}
 function flushText() {
   clearTimeout(textTimer); textTimer = null;
   if (!textDirty || !D.id || D.mode !== 'task') { textDirty = false; return; }
   textDirty = false;
-  const ttl = $('#st-ttl'), nt = $('#st-notes'), title = ttl ? ttl.value.trim().slice(0, 200) : null, notes = nt ? nt.value.slice(0, 20000) : null;
-  edit((x) => { if (title) x.title = title; if (notes !== null) x.notes = notes; return x; }, [], true);
+  const ttl = $('#st-ttl'), nt = $('#st-notes'), base = { ...D.base };
+  const sent = { title: ttl ? ttl.value.trim().slice(0, 200) : null, notes: nt ? nt.value.slice(0, 20000) : null };
+  // If the other person changed the same text meanwhile, the two changes are put together (merge.js) instead of one erasing the other
+  const p = edit((x) => {
+    if (sent.title) x.title = merge3(base.title, sent.title, x.title || '', { prefer: 'mine' }).slice(0, 200) || sent.title;
+    if (sent.notes !== null) x.notes = merge3(base.notes, sent.notes, x.notes || '').slice(0, 20000);
+    return x;
+  }, [], true);
+  Promise.resolve(p).then((r) => afterText(sent, r)).catch(() => {});
+}
+function afterText(sent, r) {
+  if (!D.id || D.mode !== 'task') return;
+  const after = r && r.after, ttl = $('#st-ttl'), nt = $('#st-notes');
+  const done = (el, key, mine, merged) => {
+    D.base[key] = merged;
+    if (!el || mine === null) return;
+    const cur = el.value;
+    if (cur === mine) setKeepCursor(el, merged);                       // nothing typed since: show the merged text
+    else if (merged !== mine) setKeepCursor(el, merge3(mine, cur, merged)); // typed meanwhile: put the new words on top of the merged text
+  };
+  if (after) { done(nt, 'notes', sent.notes, after.notes || ''); done(ttl, 'title', sent.title === null ? null : sent.title, after.title || ''); }
+  else { if (sent.notes !== null) D.base.notes = sent.notes; if (sent.title) D.base.title = sent.title; } // owner: the merge happens when the task is pushed
+}
+/* Another person's change to a field I am not typing in shows up at once (and in the field I am in, if I have not typed there) */
+function liveSync() {
+  const sh = D.ctx && D.id ? D.ctx.getShare(D.id) : null; if (!sh || textDirty) return;
+  [['#st-notes', 'notes', sh.task.notes || ''], ['#st-ttl', 'title', sh.task.title || '']].forEach(([q, key, server]) => {
+    const el = $(q);
+    if (!el || el.value !== D.base[key] || server === D.base[key]) return; // I have typed there, or nothing changed
+    setKeepCursor(el, server); D.base[key] = server;
+  });
 }
 function watchTaskLog(id) {
   if (D.off) { D.off(); D.off = null; }
@@ -193,6 +230,8 @@ export async function openSharedTask(ctx, id, fromGroup) {
 }
 export function refreshOpen() {
   if (!D.ctx || !dlg() || !dlg().open) return;
+  if (D.mode === 'task' && D.id) liveSync();
+  if (textDirty) return; // typed words are not saved yet: do not redraw over them
   const a = document.activeElement;
   if (a && (a.id === 'st-newstep' || a.id === 'st-title' || a.id === 'st-notes' || a.id === 'st-date' || a.id === 'st-cmt')) return; // never rebuild under somebody typing
   if (D.mode === 'group' && D.g && (D.g.form || D.g.annForm)) return;
@@ -215,6 +254,7 @@ function drawTask() {
   $('#st-title').textContent = sh.groupName || 'Shared task';
   const who = sh.assignee ? ((sh.names && sh.names[sh.assignee]) || 'Someone') + (sh.assignee === me ? ' (you)' : '') : 'Everyone';
   const others = sh.members.filter((m) => m !== me).map((m) => (sh.names && sh.names[m]) || 'Someone');
+  D.base = { title: t.title || '', notes: t.notes || '' };
   const pr = ['low', 'medium', 'high'];
   const draft = ($('#st-cmt') || {}).value || '';
   body.innerHTML = `
@@ -249,7 +289,7 @@ function edit(mutate, picIds, text) {
   const { ctx } = D, sh = ctx.getShare(D.id);
   if (!sh) return;
   status('saving', 'Saving…');
-  Promise.resolve(ctx.edit(sh, mutate, picIds || [])).then(() => { if (!textDirty) status('saved', 'All changes saved'); }).catch((err) => { status('idle', 'Could not save'); ctx.onError(err); ctx.toast(friendly(err)); });
+  return Promise.resolve(ctx.edit(sh, mutate, picIds || [])).then((r) => { if (!textDirty) status('saved', 'All changes saved'); return r; }).catch((err) => { status('idle', 'Could not save'); ctx.onError(err); ctx.toast(friendly(err)); });
 }
 function addStep() {
   const el = $('#st-newstep'); const v = el && el.value.trim(); if (!v) return;

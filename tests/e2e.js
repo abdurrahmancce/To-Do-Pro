@@ -636,6 +636,58 @@ const stored = (p, k = 'tasks-pro') => p.evaluate((k) => JSON.parse(localStorage
     await cp.context().close();
   }
 
+  // ---------- two people editing the same text, and a group board that keeps growing ----------
+  {
+    const mp = await newPage(b, { cloud: true, user: true });
+    await mp.waitForTimeout(400);
+    mp.on('dialog', (d) => d.accept());
+    await mp.evaluate(() => { window.__social.fships.set('u1_u2', { members: ['u1', 'u2'], requester: 'u2', status: 'accepted' }); });
+    await T('merge: a member types at the top while another person adds at the end, both stay', async () => {
+      const id = await mp.evaluate(() => window.__shares.fromRafi({ title: 'Merge me', notes: 'line one\nline two\nline three' }));
+      await mp.click('.sidebar [data-view=shared]'); await mp.waitForSelector('.sh-row:has-text("Merge me")'); await mp.click('.sh-row:has-text("Merge me")');
+      await mp.waitForSelector('#st-notes');
+      await mp.click('#st-notes'); await mp.keyboard.press('Control+Home'); await mp.keyboard.type('ME: ');
+      await mp.evaluate((i) => window.__shares.rafiEdit(i, (x) => { x.notes = x.notes + '\nRafi added at the end'; return x; }), id); // arrives before my text is saved
+      await mp.waitForFunction((i) => { const n = window.__shares.shares.get(i).task.notes; return /^ME: line one/.test(n) && /Rafi added at the end$/.test(n); }, id, { timeout: 6000 });
+      await mp.waitForFunction(() => /Rafi added at the end/.test(document.querySelector('#st-notes').value));
+      const v = await mp.inputValue('#st-notes'); await mp.click('#shared-task [data-close]');
+      return /^ME: line one/.test(v) || v;
+    });
+    await T('merge: the owner types in the editor while another person edits the same notes', async () => {
+      await mp.click('.nav-item[data-view=all]');
+      await mp.fill('#q-title', 'Owner merge'); await mp.press('#q-title', 'Enter'); await mp.waitForTimeout(300);
+      await mp.click('.task:has-text("Owner merge") .t-title'); await mp.waitForSelector('#editor[open]');
+      await mp.fill('#f-notes', 'alpha\nbeta'); await mp.waitForTimeout(900); await mp.keyboard.press('Escape');
+      await mp.click('#btn-select'); await mp.click('.task:has-text("Owner merge") .t-title'); await mp.click('#bulk-share'); await mp.waitForSelector('#share[open]');
+      await mp.click('[data-stab=people]'); await mp.waitForSelector('[data-addf]'); await mp.click('[data-addf=u2]'); await mp.click('[data-apply]');
+      await mp.waitForFunction(() => [...window.__shares.shares.values()].some((x) => x.ownerUid === 'u1' && x.task.title === 'Owner merge'));
+      await mp.waitForTimeout(600);
+      await mp.click('#bulk-cancel'); // leave selection mode, so a click opens the editor again
+      await mp.click('.task:has-text("Owner merge") .t-title'); await mp.waitForSelector('#editor[open]');
+      await mp.click('#f-notes'); await mp.keyboard.press('Control+Home'); await mp.keyboard.type('MINE ');
+      await mp.evaluate(() => { const id = [...window.__shares.shares.entries()].find(([, x]) => x.ownerUid === 'u1' && x.task.title === 'Owner merge')[0]; window.__shares.rafiEdit(id, (x) => { x.notes = x.notes + '\nRafi end'; return x; }); });
+      await mp.waitForFunction(() => /Rafi end/.test(document.querySelector('#f-notes').value), null, { timeout: 6000 });
+      const inForm = await mp.inputValue('#f-notes');
+      await mp.keyboard.press('Escape'); await mp.waitForTimeout(900);
+      const srv = await mp.evaluate(() => [...window.__shares.shares.values()].find((x) => x.ownerUid === 'u1' && x.task.title === 'Owner merge').task.notes);
+      return (/^MINE alpha/.test(inForm) && /Rafi end$/.test(inForm) && srv === inForm) || JSON.stringify([inForm, srv]);
+    });
+    await T('group board: a task shared with a group is on its board, so people who join later find it', async () => {
+      await mp.click('#nav-friends'); await mp.waitForSelector('#social[open] #soc-gname');
+      await mp.fill('#soc-gname', 'Crew2'); await mp.click('[data-act=create-group]'); await mp.waitForSelector('.soc-group .soc-detail');
+      const gid = await mp.evaluate(() => { const s = window.__social; const g = [...s.grp.entries()].find(([, x]) => x.name === 'Crew2')[0]; s.gm.get(g).set('u2', { name: 'Rafi', role: 'member', joinedAt: 2 }); return g; });
+      await mp.keyboard.press('Escape'); await mp.waitForTimeout(200);
+      await mp.fill('#q-title', 'Board task'); await mp.press('#q-title', 'Enter'); await mp.waitForTimeout(300);
+      await mp.click('.task:has-text("Board task") .t-actions .share'); await mp.waitForSelector('#share[open] [data-addg]');
+      await mp.click('#share [data-addg]'); await mp.waitForFunction(() => /Rafi/.test(document.querySelector('#share-people').textContent));
+      await mp.click('[data-apply]');
+      await mp.waitForFunction((g) => [...window.__shares.shares.values()].some((x) => x.groupId === g && x.task.title === 'Board task'), gid);
+      return await mp.evaluate((g) => { const ix = window.__shares.gidx.get(g); return !!ix && ix.size > 0; }, gid);
+    });
+    await T('merge: no page errors', async () => mp.errs.length === 0 || mp.errs.join(';'));
+    await mp.context().close();
+  }
+
   // ---------- shared lists (a whole section) ----------
   {
     const now = new Date().toISOString();
