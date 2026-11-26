@@ -6,6 +6,7 @@
      openGroup      the task board of one group (progress, filters, new group task)
    ===================================================== */
 import { merge3, moveCursor } from './merge.js';
+const MAX_TITLE = 500, MAX_NOTES = 100000, MAX_STEP = 2000; // same limits as the main app and the Firestore rules
 const $ = (s, r = document) => r.querySelector(s);
 const initial = (n) => String(n || '?').trim().charAt(0).toUpperCase() || '?';
 const rid = () => Math.random().toString(36).slice(2, 10);
@@ -164,11 +165,11 @@ function flushText() {
   if (!textDirty || !D.id || D.mode !== 'task') { textDirty = false; return; }
   textDirty = false;
   const ttl = $('#st-ttl'), nt = $('#st-notes'), base = { ...D.base };
-  const sent = { title: ttl ? ttl.value.trim().slice(0, 200) : null, notes: nt ? nt.value.slice(0, 20000) : null };
+  const sent = { title: ttl ? ttl.value.trim().slice(0, MAX_TITLE) : null, notes: nt ? nt.value.slice(0, MAX_NOTES) : null };
   // If the other person changed the same text meanwhile, the two changes are put together (merge.js) instead of one erasing the other
   const p = edit((x) => {
-    if (sent.title) x.title = merge3(base.title, sent.title, x.title || '', { prefer: 'mine' }).slice(0, 200) || sent.title;
-    if (sent.notes !== null) x.notes = merge3(base.notes, sent.notes, x.notes || '').slice(0, 20000);
+    if (sent.title) x.title = merge3(base.title, sent.title, x.title || '', { prefer: 'mine' }).slice(0, MAX_TITLE) || sent.title;
+    if (sent.notes !== null) x.notes = merge3(base.notes, sent.notes, x.notes || '').slice(0, MAX_NOTES);
     return x;
   }, [], true);
   Promise.resolve(p).then((r) => afterText(sent, r)).catch(() => {});
@@ -260,7 +261,7 @@ function drawTask() {
   body.innerHTML = `
     ${D.back ? '<button type="button" class="btn btn-ghost sm" data-act="back">← Back to group</button>' : ''}
     <div class="sh-meta"><span class="sh-pill ${can ? 'ok' : ''}">${owner ? 'You own this task' : can ? 'You can edit' : 'View only'}</span>${owner ? `<span class="muted">Shared with ${e(others.join(', ') || 'nobody')}</span>` : `<span class="muted">Shared by ${e(sh.ownerName || 'a friend')}</span>`}${sh.groupId ? `<span class="muted">Assigned to ${e(who)}</span>` : ''}</div>
-    ${can ? `<div><label class="sh-l" for="st-ttl">Task</label><input id="st-ttl" type="text" maxlength="200" value="${e(t.title)}"></div>` : `<h3 class="sh-ttl">${e(t.title)}</h3>`}
+    ${can ? `<div><label class="sh-l" for="st-ttl">Task</label><input id="st-ttl" type="text" maxlength="500" value="${e(t.title)}"></div>` : `<h3 class="sh-ttl">${e(t.title)}</h3>`}
     ${t.alarm && !t.completed ? `<div class="sh-alarm"><strong>Reminder ${e(when(t.alarm))}</strong><span>${sh.ring === false ? 'Only the owner gets this alarm.' : "Rings on everyone's phone."}</span></div>` : ''}
     <div class="sh-row2">
       <div><label class="sh-l" for="st-date">Due date</label>${can ? `<input id="st-date" type="date" value="${e(t.date || '')}">` : `<div class="sh-ro">${t.date ? e(t.date) : 'No date'}</div>`}</div>
@@ -270,13 +271,13 @@ function drawTask() {
     <div class="sh-donecol">${can ? `<button type="button" class="btn ${t.completed ? 'btn-ghost' : 'btn-primary'}" data-act="done">${t.completed ? 'Reopen task' : 'Mark as done'}</button>` : `<div class="sh-ro">${t.completed ? 'Done' : 'Not done yet'}</div>`}</div>
     <div><h4 class="sh-h">Steps <span class="muted">${steps.length ? `${nDone} of ${steps.length}` : ''}</span></h4>
     <div class="sh-steps">${steps.map((s) => `<div class="sh-stepw"><div class="sh-step${s.done ? ' done' : ''}"><button type="button" class="sh-box" role="checkbox" aria-checked="${s.done}" aria-label="${s.done ? 'Mark step as not done' : 'Mark step as done'}" data-act="tick" data-sid="${e(s.id)}" ${can ? '' : 'disabled'}>${s.done ? '✔' : ''}</button><span class="sh-st">${e(s.text)}</span>${can && (s.photos || []).length < MAX_STEP_PH ? `<button type="button" class="sh-x" aria-label="Add a photo to this step" data-act="addphoto" data-owner="${e(s.id)}">📷</button>` : ''}${can ? `<button type="button" class="sh-x" aria-label="Remove step" data-act="del" data-sid="${e(s.id)}">×</button>` : ''}</div>${(s.photos || []).length ? `<div class="sh-thumbs">${thumbs(e, s.photos, s.id, can)}</div>` : ''}</div>`).join('') || '<p class="muted">No steps yet.</p>'}</div>
-    ${can ? '<div class="soc-form sh-add"><input id="st-newstep" type="text" maxlength="200" placeholder="Add a step" aria-label="Add a step"><button type="button" class="btn btn-ghost" data-act="addstep">Add</button></div>' : ''}</div>
+    ${can ? '<div class="soc-form sh-add"><input id="st-newstep" type="text" maxlength="2000" placeholder="Add a step" aria-label="Add a step"><button type="button" class="btn btn-ghost" data-act="addstep">Add</button></div>' : ''}</div>
     <div><h4 class="sh-h">Photos <span class="muted">${(t.photos || []).length ? (t.photos || []).length : ''}</span></h4>
     ${(t.photos || []).length ? `<div class="sh-thumbs">${thumbs(e, t.photos, 'task', can)}</div>` : '<p class="muted">No photos yet.</p>'}
     ${can && (t.photos || []).length < MAX_PH ? '<div class="sh-actions" style="margin-top:8px"><button type="button" class="btn btn-ghost sm" data-act="addphoto" data-owner="task">📷 Add photos</button></div>' : ''}
     <input type="file" id="st-file" accept="image/*" multiple hidden></div>
     <div><h4 class="sh-h">Notes</h4>
-    ${can ? `<textarea id="st-notes" rows="6" maxlength="20000" aria-label="Notes">${e(t.notes || '')}</textarea>` : `<div class="sh-ro sh-notes">${t.notes ? e(t.notes) : 'No notes.'}</div>`}</div>
+    ${can ? `<textarea id="st-notes" rows="6" maxlength="100000" aria-label="Notes">${e(t.notes || '')}</textarea>` : `<div class="sh-ro sh-notes">${t.notes ? e(t.notes) : 'No notes.'}</div>`}</div>
     <div><h4 class="sh-h">Comments <span class="muted" id="st-ccount">${D.coms.length || ''}</span></h4>
     <div id="st-coms" class="sh-coms" aria-live="polite">${comHTML(D.coms)}</div>
     <div class="soc-form sh-add"><input id="st-cmt" type="text" maxlength="1000" placeholder="Write a comment" aria-label="Write a comment" autocomplete="off"><button type="button" class="btn btn-primary" data-act="sendcom">Send</button></div></div>
@@ -294,7 +295,7 @@ function edit(mutate, picIds, text) {
 function addStep() {
   const el = $('#st-newstep'); const v = el && el.value.trim(); if (!v) return;
   el.value = '';
-  edit((x) => { x.subtasks = x.subtasks || []; if (x.subtasks.length < 50) x.subtasks.push({ id: rid(), text: v.slice(0, 200), done: false }); return x; });
+  edit((x) => { x.subtasks = x.subtasks || []; if (x.subtasks.length < 50) x.subtasks.push({ id: rid(), text: v.slice(0, MAX_STEP), done: false }); return x; });
 }
 async function addPhotos(input) {
   const { ctx } = D, sh = ctx.getShare(D.id), files = [...input.files]; input.value = '';
@@ -396,7 +397,7 @@ function noticesHTML() {
 function formHTML() {
   const e = D.ctx.esc, me = D.ctx.user.uid;
   return `<div class="soc-card sh-form"><h4 class="sh-h" style="margin-top:0">New group task</h4>
-    <label class="sh-l" for="gt-title">Task</label><input id="gt-title" type="text" maxlength="200" placeholder="What needs to be done?">
+    <label class="sh-l" for="gt-title">Task</label><input id="gt-title" type="text" maxlength="500" placeholder="What needs to be done?">
     <label class="sh-l" for="gt-who">Assign to</label>
     <select id="gt-who"><option value="">Everyone</option>${D.g.members.map((m) => `<option value="${e(m.uid)}">${e(m.name)}${m.uid === me ? ' (you)' : ''}</option>`).join('')}</select>
     <div class="sh-row2"><div><label class="sh-l" for="gt-date">Due date</label><input id="gt-date" type="date"></div><div><label class="sh-l" for="gt-time">Reminder time</label><input id="gt-time" type="time"></div></div>

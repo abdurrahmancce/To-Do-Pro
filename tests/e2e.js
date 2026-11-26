@@ -132,13 +132,13 @@ const stored = (p, k = 'tasks-pro') => p.evaluate((k) => JSON.parse(localStorage
   const c = await newPage(b, { seed: { key: 'tasks-pro', value: [
     { id: 'c1', title: 'bad alarm', alarm: 'not-a-date', createdAt: 'garbage', date: 'xx' },
     { id: 'c2/../evil', title: 'path id', alarm: '9999-99-99T99:99' },
-    { id: 'c3', title: 'x'.repeat(5000), notes: 'n'.repeat(50000), heading: 'h'.repeat(5000) },
+    { id: 'c3', title: 'x'.repeat(5000), notes: 'n'.repeat(150000), heading: 'h'.repeat(5000) },
     null, 42, { title: '' }, { id: 'c4', title: 'ok', priority: 'nuclear', alarmRepeat: 'hourly', order: 'a' },
   ] } });
   await T('corrupt storage: app boots + renders', async () => { const n = await c.$$eval('.task', (e) => e.length); return (n >= 2 && c.errs.length === 0) || `tasks=${n} errs=${c.errs.join('|')}`; });
   await T('corrupt storage: ids/fields sanitized', async () => {
     await c.evaluate(() => document.querySelector('.task')?.click()); await c.keyboard.press('Escape'); await c.click('#btn-new-side'); await c.fill('#f-title', 'trigger save'); await c.waitForTimeout(600); await c.keyboard.press('Escape');
-    const t = await stored(c); const bad = t.filter((x) => /[\/\.]/.test(x.id) || (x.title || '').length > 200 || (x.notes || '').length > 20000 || (x.heading || '').length > 100 || (x.alarm && isNaN(new Date(x.alarm))));
+    const t = await stored(c); const bad = t.filter((x) => /[\/\.]/.test(x.id) || (x.title || '').length > 500 || (x.notes || '').length > 100000 || (x.heading || '').length > 100 || (x.alarm && isNaN(new Date(x.alarm))));
     return bad.length === 0 || 'unsanitized: ' + bad.map((x) => x.id + ':' + (x.alarm || '') + ':' + (x.notes || '').length).join(', ');
   });
   await c.context().close();
@@ -778,6 +778,21 @@ const stored = (p, k = 'tasks-pro') => p.evaluate((k) => JSON.parse(localStorage
     });
     await T('notice: no page errors', async () => np.errs.length === 0 || np.errs.join(';'));
     await np.context().close();
+  }
+
+  // ---------- long text ----------
+  {
+    const lp = await newPage(b);
+    await T('long text: a 90,000 character note and a 1,500 character step are kept whole', async () => {
+      await lp.click('#btn-new-side'); await lp.waitForSelector('#editor[open]');
+      await lp.fill('#f-title', 'Long text'); await lp.fill('#f-notes', 'n'.repeat(90000));
+      await lp.fill('#subs-new', 's'.repeat(1500)); await lp.press('#subs-new', 'Enter');
+      await lp.waitForTimeout(900); await lp.keyboard.press('Escape'); await lp.waitForTimeout(300);
+      const t = (await stored(lp)).find((x) => x.title === 'Long text');
+      return (t && t.notes.length === 90000 && t.subtasks[0].text.length === 1500) || JSON.stringify(t && [t.notes.length, (t.subtasks || []).map((x) => x.text.length)]);
+    });
+    await T('long text: the title box takes 500 characters', async () => (await lp.$eval('#f-title', (e) => e.maxLength)) === 500);
+    await lp.context().close();
   }
 
   // ---------- static checks ----------

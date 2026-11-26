@@ -40,7 +40,7 @@ const track = (name) => { try { window.track?.(name); } catch { /* analytics is 
 const icon = (n) => `<svg class="i" aria-hidden="true"><use href="#i-${n}"/></svg>`;
 const newId = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2, 8));
 const lsGet = (k, fb) => { try { const v = localStorage.getItem(k); return v === null ? fb : v; } catch { return fb; } };
-const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch { /* storage unavailable */ } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, v); return true; } catch { return false; /* storage unavailable or full */ } };
 const parseJSON = (s, fb) => { try { return JSON.parse(s); } catch { return fb; } };
 
 function dateLabel(s) {
@@ -89,6 +89,7 @@ let unsubShares = null;
 let installEvent = null;
 
 const MAX_SUBS = 50, MAX_PHOTOS = 10, MAX_STEP_PHOTOS = 3;
+const MAX_TITLE = 500, MAX_NOTES = 100000, MAX_STEP = 2000; // longest title, notes and checklist step (the Firestore rules allow the same)
 function cleanPhotos(list, max) { // photo references: { id, cap }; the pictures themselves live in photos.js
   if (!Array.isArray(list)) return [];
   const seen = new Set();
@@ -99,7 +100,7 @@ function cleanSubs(list) { // checklist steps: { id, text, done, photos }
   if (!Array.isArray(list)) return [];
   return list.slice(0, MAX_SUBS).map((x) => ({
     id: String(x?.id ?? '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) || newId().slice(0, 12),
-    text: String(x?.text ?? '').trim().slice(0, 200),
+    text: String(x?.text ?? '').trim().slice(0, MAX_STEP),
     done: !!x?.done,
     photos: cleanPhotos(x?.photos, MAX_STEP_PHOTOS),
   })).filter((x) => x.text);
@@ -123,9 +124,9 @@ function normalize(t, i = 0) {
   const alarm = validDate(t.alarm);
   return {
     id,
-    title: String(t.title ?? '').slice(0, 200),
+    title: String(t.title ?? '').slice(0, MAX_TITLE),
     heading: String(t.heading ?? '').slice(0, 100),
-    notes: String(t.notes ?? '').slice(0, 20000),
+    notes: String(t.notes ?? '').slice(0, MAX_NOTES),
     date: /^\d{4}-\d{2}-\d{2}$/.test(String(t.date || '')) ? t.date : '',
     priority: ['low', 'medium', 'high'].includes(t.priority) ? t.priority : 'medium',
     completed: !!t.completed,
@@ -152,7 +153,11 @@ const loadList = (key) => {
   return Array.isArray(arr) ? arr.map(normalize) : [];
 };
 const cacheKey = () => (state.user ? LS.cachePrefix + state.user.uid : LS.local);
-const persist = () => lsSet(cacheKey(), JSON.stringify([...state.tasks, ...state.trash]));
+let fullWarned = 0;
+const persist = () => {
+  if (lsSet(cacheKey(), JSON.stringify([...state.tasks, ...state.trash])) || cloudOn()) return; // signed-in tasks are also kept in the cloud
+  if (Date.now() - fullWarned > 60000) { fullWarned = Date.now(); toast('This device is full, so your latest changes cannot be saved here. Shorten big notes, remove photos, or sign in to keep everything in the cloud.'); }
+};
 function setAll(list) { // split a stored/synced list into live tasks and Trash
   state.tasks = list.filter((t) => !t.deletedAt);
   state.trash = list.filter((t) => t.deletedAt);
@@ -330,8 +335,8 @@ async function pushShare(task) {
   const mine = { title: task.title || '', notes: task.notes || '' };
   cloud.editShare(task.shareId, me, myName(), (x) => {
     const f = cloud.shareFields(task);
-    f.notes = merge3(base.notes, mine.notes, x.notes || '').slice(0, 20000);
-    f.title = merge3(base.title, mine.title, x.title || '', { prefer: 'mine' }).slice(0, 200) || mine.title;
+    f.notes = merge3(base.notes, mine.notes, x.notes || '').slice(0, MAX_NOTES);
+    f.title = merge3(base.title, mine.title, x.title || '', { prefer: 'mine' }).slice(0, MAX_TITLE) || mine.title;
     return f;
   }, quiet(task.shareId), up).then((r) => {
     task.shareRev = r.rev; shareBase.set(sh.id, { title: r.after.title || '', notes: r.after.notes || '' });
@@ -374,8 +379,8 @@ function applyShareToTask(t, sh) {
   const inEditor = editor.open && state.editingId === t.id;
   const mineNotes = inEditor ? F.notes.value.trim() : (t.notes || ''), mineTitle = inEditor ? F.title.value.trim() : (t.title || '');
   // the owner typed something that is not pushed yet: keep it and add the other person's change
-  if (base && mineNotes !== base.notes) n.notes = merge3(base.notes, mineNotes, x.notes || '').slice(0, 20000);
-  if (base && mineTitle !== base.title) n.title = merge3(base.title, mineTitle, x.title || '', { prefer: 'mine' }).slice(0, 200) || t.title;
+  if (base && mineNotes !== base.notes) n.notes = merge3(base.notes, mineNotes, x.notes || '').slice(0, MAX_NOTES);
+  if (base && mineTitle !== base.title) n.title = merge3(base.title, mineTitle, x.title || '', { prefer: 'mine' }).slice(0, MAX_TITLE) || t.title;
   n.shareRev = sh.rev || 0;
   shareBase.set(sh.id, { title: x.title || '', notes: x.notes || '' });
   const pending = (n.notes || '') !== (x.notes || '') || (n.title || '') !== (x.title || '');
@@ -1130,7 +1135,7 @@ function renderSubs() {
   $('#subs-count').textContent = editSubs.length ? `${done}/${editSubs.length} done` : '';
   $('#subs-list').innerHTML = editSubs.map((x) => `<li data-sid="${esc(x.id)}" class="${x.done ? 'done' : ''}">
     <button type="button" class="sub-check" role="checkbox" aria-checked="${x.done}" aria-label="${x.done ? 'Mark step as not done' : 'Mark step as done'}">${icon('check')}</button>
-    <input class="sub-text" type="text" value="${esc(x.text)}" maxlength="200" spellcheck="false" autocorrect="off" aria-label="Step" />
+    <input class="sub-text" type="text" value="${esc(x.text)}" maxlength="2000" spellcheck="false" autocorrect="off" aria-label="Step" />
     <button type="button" class="icon-btn sm sub-photo${x.photos?.length ? ' has' : ''}" aria-label="Photos for this step" aria-expanded="${openSteps.has(x.id)}">${icon('image')}${x.photos?.length ? `<b>${x.photos.length}</b>` : ''}</button>
     <button type="button" class="icon-btn sm sub-del" aria-label="Remove step">${icon('x')}</button>
     ${openSteps.has(x.id) ? `<div class="step-photos" data-owner="${esc(x.id)}">${photoPanelHTML(x.photos || [], MAX_STEP_PHOTOS)}</div>` : ''}</li>`).join('');
@@ -1139,7 +1144,7 @@ function renderSubs() {
 function addSubs(text) {
   const lines = String(text).split(/\r?\n/).map((l) => l.replace(/^\s*(?:[-*\u2022]|\d+[.)])\s*/, '').trim()).filter(Bool);
   if (!lines.length) return;
-  lines.forEach((l) => { if (editSubs.length < MAX_SUBS) editSubs.push({ id: newId().slice(0, 12), text: l.slice(0, 200), done: false }); });
+  lines.forEach((l) => { if (editSubs.length < MAX_SUBS) editSubs.push({ id: newId().slice(0, 12), text: l.slice(0, MAX_STEP), done: false }); });
   renderSubs(); autoSchedule();
 }
 const Bool = Boolean;
@@ -2447,6 +2452,7 @@ const UPDATE_HISTORY = [ // [date, title, detail], oldest first
   ["2026-11-15", "Comments, notifications and late joiners", "Write comments on a shared task (everyone who can open it can comment, even view-only people). When someone changes a shared task or writes a comment, a notification reaches your phones, and you can switch this off under Account. People who join a group later now find the old tasks on its board."],
   ["2026-11-22", "Shared lists and group notices", "Share a whole section as a list: tap Share list on a section header, pick friends or a group board, and every task in it is shared, including tasks you add to that section later. Group owners can now post notices that every member sees at the top of the group board, pin the important ones and send a notification to the members. Tapping the notification opens the group."],
   ["2026-11-24", "No more lost text when two people edit", "If you and someone else change the same title or notes at the same time, both changes are now kept. Different parts of the text are combined; if you both changed the same words, the other person\u2019s version stays and your words are added below it. Your cursor stays where it was."],
+  ["2026-11-26", "Longer titles, steps and notes", "Notes can now hold up to 100,000 characters, a checklist step up to 2,000 and a task title up to 500, so long plans and pasted documents are no longer cut off. This also applies to shared tasks. If a device runs out of room the app now tells you instead of failing silently."],
 ];
 const FUTURE_UPDATES = [ // [status, title, detail]
   ["Planned", "More snooze choices", "Snooze from the notification until tomorrow or next week."],
@@ -2482,7 +2488,7 @@ $$('#history [data-htab]').forEach((b) => b.addEventListener('click', () => rend
 $('#hist-ok').addEventListener('click', () => $('#history').close());
 
 /* ---------- What's new (announcement shown once per update) ---------- */
-const APP_UPDATE = { id: '2026-11-24-text-merge', label: 'Latest update: 24 November 2026' };
+const APP_UPDATE = { id: '2026-11-26-longer-text', label: 'Latest update: 26 November 2026' };
 function renderWhatsNew() {
   $('#wn-ver').textContent = APP_UPDATE.label;
   const since = '2026-10-15', days = new Map();

@@ -184,7 +184,7 @@
 
       <form class="quick-add" id="quick-form" autocomplete="off">
         <svg class="i lead"><use href="#i-plus"/></svg>
-        <input id="q-title" spellcheck="false" autocorrect="off" type="text" placeholder="Add a task… try “tomorrow 9am call mom”" maxlength="200" aria-label="Quick add task" />
+        <input id="q-title" spellcheck="false" autocorrect="off" type="text" placeholder="Add a task… try “tomorrow 9am call mom”" maxlength="500" aria-label="Quick add task" />
         <button class="btn btn-ghost sm" id="q-more" type="button">Details</button>
         <button class="btn btn-primary sm" type="submit">Add</button>
       </form>
@@ -226,9 +226,9 @@
     </header>
 
     <div class="sheet-body">
-      <input id="f-title" spellcheck="false" autocorrect="off" class="field-title" type="text" placeholder="What needs to be done?" maxlength="200" aria-label="Task title" />
+      <input id="f-title" spellcheck="false" autocorrect="off" class="field-title" type="text" placeholder="What needs to be done?" maxlength="500" aria-label="Task title" />
       <div class="notes-wrap">
-        <textarea id="f-notes" spellcheck="false" autocorrect="off" rows="6" maxlength="20000" placeholder="Notes or description…" aria-label="Notes"></textarea>
+        <textarea id="f-notes" spellcheck="false" autocorrect="off" rows="6" maxlength="100000" placeholder="Notes or description…" aria-label="Notes"></textarea>
         <div class="notes-grip" id="notes-grip" role="separator" aria-orientation="horizontal" aria-label="Drag to resize the notes box. Arrow keys also work." tabindex="0" title="Drag to resize (double-click to reset)"><span></span></div>
       </div>
 
@@ -241,7 +241,7 @@
         <label for="subs-new"><svg class="i"><use href="#i-listcheck"/></svg> Checklist <span class="subs-count" id="subs-count"></span></label>
         <ul class="subs-list" id="subs-list"></ul>
         <div class="subs-add">
-          <input id="subs-new" type="text" maxlength="200" spellcheck="false" autocorrect="off" placeholder="Add a step and press Enter" />
+          <input id="subs-new" type="text" maxlength="2000" spellcheck="false" autocorrect="off" placeholder="Add a step and press Enter" />
           <button type="button" class="btn btn-ghost sm" id="subs-add">Add</button>
         </div>
       </div>

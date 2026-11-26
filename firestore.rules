@@ -22,8 +22,8 @@ service cloud.firestore {
         allow read, delete: if request.auth != null && request.auth.uid == userId;
         allow create, update: if request.auth != null && request.auth.uid == userId
           && taskId.matches('^[A-Za-z0-9_-]{1,128}$')
-          && request.resource.data.title is string && request.resource.data.title.size() <= 200
-          && (!('notes' in request.resource.data) || (request.resource.data.notes is string && request.resource.data.notes.size() <= 20000))
+          && request.resource.data.title is string && request.resource.data.title.size() <= 500
+          && (!('notes' in request.resource.data) || (request.resource.data.notes is string && request.resource.data.notes.size() <= 100000))
           && (!('heading' in request.resource.data) || (request.resource.data.heading is string && request.resource.data.heading.size() <= 100))
           && (!('tags' in request.resource.data) || (request.resource.data.tags is list && request.resource.data.tags.size() <= 10))
           && (!('subtasks' in request.resource.data) || (request.resource.data.subtasks is list && request.resource.data.subtasks.size() <= 50))
@@ -205,8 +205,8 @@ service cloud.firestore {
     // Note: the app only offers friends and group members. The rules check membership, not friendship.
     match /shares/{sid} {
       function taskOk(t) {
-        return t is map && t.title is string && t.title.size() <= 200
-          && (!('notes' in t) || t.notes == null || (t.notes is string && t.notes.size() <= 20000))
+        return t is map && t.title is string && t.title.size() <= 500
+          && (!('notes' in t) || t.notes == null || (t.notes is string && t.notes.size() <= 100000))
           && (!('subtasks' in t) || (t.subtasks is list && t.subtasks.size() <= 200));
       }
       function listsOk(d) {
