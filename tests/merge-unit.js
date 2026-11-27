@@ -1,5 +1,5 @@
 /* Unit tests for merge.js (two people editing the same text).  Run:  node tests/merge-unit.js */
-import { merge3, moveCursor } from '../merge.js';
+import { merge3, moveCursor, mergeList, mergeSteps, mergePhotoRefs } from '../merge.js';
 
 let pass = 0, fail = 0;
 const eq = (name, got, want) => {
@@ -67,6 +67,39 @@ for (let i = 0; i < n; i++) {
 ok(`random: ${n} cases, no crash`, crashes === 0, String(crashes));
 ok('random: always the same answer', unstable === 0, String(unstable));
 ok('random: one-sided edits are never lost', lost === 0, String(lost));
+
+
+/* ---- checklist steps and photos (two people or two devices) ---- */
+const st = (id, text, done = false, photos = []) => ({ id, text, done, photos });
+const ids = (l) => l.map((x) => x.id).join(',');
+{
+  const base = [st('a', 'one'), st('b', 'two')];
+  eq('steps: both add a step', ids(mergeSteps(base, [...base, st('m', 'mine')], [...base, st('t', 'theirs')])), 'a,b,t,m');
+  eq('steps: only they add a step', ids(mergeSteps(base, base, [...base, st('t', 'theirs')])), 'a,b,t');
+  eq('steps: only I add a step', ids(mergeSteps(base, [...base, st('m', 'mine')], base)), 'a,b,m');
+  eq('steps: I delete one, they add one', ids(mergeSteps(base, [base[0]], [...base, st('t', 'theirs')])), 'a,t');
+  eq('steps: they delete one I did not touch', ids(mergeSteps(base, base, [base[0]])), 'a');
+  eq('steps: they delete one I changed (mine stays)', ids(mergeSteps(base, [base[0], st('b', 'two changed')], [base[0]])), 'a,b');
+  eq('steps: I tick, they edit the text', JSON.stringify(mergeSteps(base, [st('a', 'one', true), base[1]], [st('a', 'one!'), base[1]])[0]), JSON.stringify(st('a', 'one!', true)));
+  eq('steps: both edit different words of one step', mergeSteps([st('a', 'red green blue')], [st('a', 'RED green blue')], [st('a', 'red green BLUE')])[0].text, 'RED green BLUE');
+  eq('steps: unknown base never loses anything', ids(mergeSteps([], [st('m', 'mine')], [st('t', 'theirs')])), 't,m');
+  eq('steps: unknown base keeps a step they have', ids(mergeSteps([], [], base)), 'a,b');
+  eq('steps: a step added on both sides with one id stays once', ids(mergeSteps([], [st('x', 'same')], [st('x', 'same')])), 'x');
+  const withPic = (id, text, pics) => st(id, text, false, pics.map((p) => ({ id: p, cap: '' })));
+  const r = mergeSteps([withPic('a', 'one', [])], [withPic('a', 'one', ['p1'])], [withPic('a', 'one', ['p2'])]);
+  eq('steps: both add a photo to the same step', r[0].photos.map((x) => x.id).join(','), 'p2,p1');
+  eq('photos: both add a photo', mergePhotoRefs([{ id: 'p0', cap: '' }], [{ id: 'p0', cap: '' }, { id: 'p1', cap: '' }], [{ id: 'p0', cap: '' }, { id: 'p2', cap: '' }]).map((x) => x.id).join(','), 'p0,p2,p1');
+  eq('photos: I remove one, they add one', mergePhotoRefs([{ id: 'p0', cap: '' }], [], [{ id: 'p0', cap: '' }, { id: 'p2', cap: '' }]).map((x) => x.id).join(','), 'p2');
+  eq('photos: I change a caption, they add one', JSON.stringify(mergePhotoRefs([{ id: 'p0', cap: '' }], [{ id: 'p0', cap: 'hi' }], [{ id: 'p0', cap: '' }, { id: 'p2', cap: '' }])), JSON.stringify([{ id: 'p0', cap: 'hi' }, { id: 'p2', cap: '' }]));
+  eq('list: not arrays are treated as empty', mergeList(null, undefined, [{ id: 'z' }]).length, 1);
+  // nothing that exists on one side only is ever lost when the base is unknown
+  let lostItems = 0;
+  for (let i = 0; i < 400; i++) {
+    const a = Array.from({ length: i % 5 }, (_, k) => st('a' + k, 'x' + k)), b = Array.from({ length: (i * 3) % 4 }, (_, k) => st('b' + k, 'y' + k));
+    const m = mergeSteps([], a, b); if (m.length !== a.length + b.length) lostItems++;
+  }
+  ok('steps: unknown base, 400 random pairs, nothing lost', lostItems === 0, String(lostItems));
+}
 
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -7,7 +7,7 @@
 import { parseQuick, fmtDay, fmtTime } from './quickparse.js';
 import { isHabit, completeHabit, streakOf, weekStats } from './habits.js';
 import * as ph from './photos.js';
-import { merge3, moveCursor } from './merge.js';
+import { merge3, moveCursor, mergeSteps, mergePhotoRefs } from './merge.js';
 
 const LS = {
   local: 'tasks-pro',           // local-only task list (same key as the old version)
@@ -317,7 +317,9 @@ function notifyShare(sh, kind, text, delayMs) {
   (sh.members || []).filter((m) => m !== me).forEach((to) => cloud.sendNotice(sh.id, me, myName(), to, kind, title, text, delayMs).catch(() => {}));
 }
 const changeText = (lines) => (lines.length ? `${myName()} ${lines[0]}${lines.length > 1 ? ` (+${lines.length - 1} more)` : ''}` : '');
-const shareBase = new Map(); // shareId -> { title, notes } the owner's device last agreed on with the share
+const shareBase = new Map(); // shareId -> { title, notes, subtasks, photos } the owner's device last agreed on with the share
+const cloneJ = (v) => JSON.parse(JSON.stringify(v ?? null));
+const baseOf = (f) => ({ title: f.title || '', notes: f.notes || '', subtasks: cloneJ(f.subtasks || []), photos: cloneJ(f.photos || []) });
 /* Owner side: send this task's current content into its share */
 async function pushShare(task) {
   const sh = shareOf(task);
@@ -331,16 +333,21 @@ async function pushShare(task) {
     try { const d = await ph.photoURL(pid); if (d && ph.validPhotoData(d)) { await cloud.saveSharePhoto(sh.id, me, pid, { d }); up.push(pid); } } catch (e) { onCloudError(e); } finally { picBusy.delete('up' + sh.id + pid); }
   }
   // What the owner's device last saw of the shared text: if somebody changed it meanwhile, both changes are kept
-  const base = shareBase.get(sh.id) || { title: sh.task.title || '', notes: sh.task.notes || '' };
+  // (steps and photos: when nothing is known, the base is empty, and then nothing of anybody is ever removed)
+  const base = shareBase.get(sh.id) || { title: sh.task.title || '', notes: sh.task.notes || '', subtasks: [], photos: [] };
   const mine = { title: task.title || '', notes: task.notes || '' };
+  const mineFields = cloud.shareFields(task);
   cloud.editShare(task.shareId, me, myName(), (x) => {
     const f = cloud.shareFields(task);
     f.notes = merge3(base.notes, mine.notes, x.notes || '').slice(0, MAX_NOTES);
     f.title = merge3(base.title, mine.title, x.title || '', { prefer: 'mine' }).slice(0, MAX_TITLE) || mine.title;
+    f.subtasks = mergeSteps(base.subtasks, f.subtasks, x.subtasks || []).slice(0, MAX_SUBS); // a step or photo somebody else added meanwhile stays
+    f.photos = mergePhotoRefs(base.photos, f.photos, x.photos || []).slice(0, MAX_PHOTOS);
     return f;
   }, quiet(task.shareId), up).then((r) => {
-    task.shareRev = r.rev; shareBase.set(sh.id, { title: r.after.title || '', notes: r.after.notes || '' });
-    if ((r.after.notes || '') !== mine.notes || (r.after.title || '') !== mine.title) upsert({ ...mergeShareTask(task, r.after), shareRev: r.rev }, { silent: true, noShare: true }); // the merged text comes back to the owner's own task
+    task.shareRev = r.rev; shareBase.set(sh.id, baseOf(r.after));
+    const back = (r.after.notes || '') !== mine.notes || (r.after.title || '') !== mine.title || canon(r.after.subtasks || []) !== canon(mineFields.subtasks) || canon(r.after.photos || []) !== canon(mineFields.photos);
+    if (back) { upsert({ ...mergeShareTask(task, r.after), shareRev: r.rev }, { silent: true, noShare: true }); syncEditorLists(); pullSharePhotos({ id: sh.id, task: r.after }, true); } // what the others added comes back to the owner's own task
     notifyShare(sh, 'change', changeText(describeChange(r.before, r.after)), 20000);
   }).catch(onCloudError);
 }
@@ -381,11 +388,15 @@ function applyShareToTask(t, sh) {
   // the owner typed something that is not pushed yet: keep it and add the other person's change
   if (base && mineNotes !== base.notes) n.notes = merge3(base.notes, mineNotes, x.notes || '').slice(0, MAX_NOTES);
   if (base && mineTitle !== base.title) n.title = merge3(base.title, mineTitle, x.title || '', { prefer: 'mine' }).slice(0, MAX_TITLE) || t.title;
+  // the same for the checklist and the pictures: the owner's steps and photos that are not pushed yet stay, the other person's are added
+  const bs = base ? base.subtasks : [], bp = base ? base.photos : [];
+  n.subtasks = mergeSteps(bs, cleanSubs(t.subtasks), x.subtasks || []).slice(0, MAX_SUBS);
+  n.photos = mergePhotoRefs(bp, cleanPhotos(t.photos, MAX_PHOTOS), x.photos || []).slice(0, MAX_PHOTOS);
   n.shareRev = sh.rev || 0;
-  shareBase.set(sh.id, { title: x.title || '', notes: x.notes || '' });
-  const pending = (n.notes || '') !== (x.notes || '') || (n.title || '') !== (x.title || '');
+  shareBase.set(sh.id, baseOf(x));
+  const pending = (n.notes || '') !== (x.notes || '') || (n.title || '') !== (x.title || '') || canon(cloud.shareFields(n).subtasks) !== canon(cloud.shareFields({ subtasks: x.subtasks }).subtasks) || canon(cloud.shareFields(n).photos) !== canon(cloud.shareFields({ photos: x.photos }).photos);
   if (inEditor) { setFieldKeepCursor(F.notes, n.notes || ''); setFieldKeepCursor(F.title, n.title || ''); }
-  upsert(n, { silent: true, noShare: !pending }); pullSharePhotos(sh, true);
+  upsert(n, { silent: true, noShare: !pending }); pullSharePhotos(sh, true); syncEditorLists();
 }
 /* Pictures of a shared task: make every one available on this device (the owner also keeps them in the account) */
 const picBusy = new Set();
@@ -428,7 +439,7 @@ function onShares(docs, meta) {
     if (sh.ownerUid !== me) continue;
     const t = state.tasks.find((x) => x.shareId === sh.id);
     if (!t) continue;
-    if (!shareBase.has(sh.id) && (sh.rev || 0) <= (t.shareRev || 0)) shareBase.set(sh.id, { title: sh.task.title || '', notes: sh.task.notes || '' });
+    if (!shareBase.has(sh.id) && (sh.rev || 0) <= (t.shareRev || 0)) shareBase.set(sh.id, baseOf(sh.task));
     if (sh.updatedBy !== me && (sh.rev || 0) > (t.shareRev || 0)) applyShareToTask(t, sh);
     else if ((sh.rev || 0) > (t.shareRev || 0)) t.shareRev = sh.rev;
     if (!meta.fromCache) backfillSharePics(sh, t);
@@ -1129,6 +1140,24 @@ const F = {
 let editPriority = 'medium';
 let editSubs = [];           // checklist of the task being edited
 let editPhotos = [];         // photos of the task being edited
+let editBase = { subtasks: [], photos: [] }; // what the editor and the saved task last agreed on: with it, a change made on another device meanwhile is added, never overwritten
+const listsOf = (t) => ({ subtasks: JSON.parse(JSON.stringify(t.subtasks || [])), photos: JSON.parse(JSON.stringify(t.photos || [])) });
+/* Show a merged checklist and photo list in the open editor without moving the cursor of the step being typed */
+function applyEditorLists(subs, phs) {
+  const a = document.activeElement, li = a && a.classList && a.classList.contains('sub-text') ? a.closest('li[data-sid]') : null;
+  const sid = li ? li.dataset.sid : '', sel = sid ? [a.selectionStart, a.selectionEnd] : null;
+  editSubs = JSON.parse(JSON.stringify(subs)).slice(0, MAX_SUBS); editPhotos = JSON.parse(JSON.stringify(phs)).slice(0, MAX_PHOTOS);
+  renderSubs(); renderTaskPhotos();
+  if (sid) { const el = $(`#subs-list li[data-sid="${CSS.escape(sid)}"] .sub-text`); if (el) { el.focus(); try { el.setSelectionRange(sel[0], sel[1]); } catch { /* not a text box */ } } }
+}
+/* The saved task changed while the editor is open (another device, or a person it is shared with): add their steps and photos to the editor */
+function syncEditorLists() {
+  if (!editor.open || !state.editingId) return;
+  const saved = state.tasks.find((x) => x.id === state.editingId); if (!saved) return;
+  const subs = mergeSteps(editBase.subtasks, editSubs, saved.subtasks || []), phs = mergePhotoRefs(editBase.photos, editPhotos, saved.photos || []);
+  editBase = listsOf(saved);
+  if (canon(subs) !== canon(editSubs) || canon(phs) !== canon(editPhotos)) applyEditorLists(subs, phs);
+}
 const openSteps = new Set(); // checklist steps whose photo panel is open
 function renderSubs() {
   const done = editSubs.filter((x) => x.done).length;
@@ -1169,6 +1198,7 @@ function openEditor(id, preset = {}) {
   F.repeat.value = v.alarmRepeat || 'none';
   editPhotos = cleanPhotos(v.photos, MAX_PHOTOS); openSteps.clear();
   editSubs = cleanSubs(v.subtasks); renderSubs(); renderTaskPhotos(); $('#subs-new').value = '';
+  editBase = listsOf({ subtasks: editSubs, photos: editPhotos });
   $('#headings-list').innerHTML = [...new Set(state.tasks.map((x) => x.heading).filter(Boolean))].map((h) => `<option value="${esc(h)}">`).join('');
 
   if (!editor.open) editor.showModal();
@@ -1225,11 +1255,16 @@ function autoSave() {
   if (!alarmOk) { f.alarm = existing ? existing.alarm : null; f.alarmRepeat = existing ? existing.alarmRepeat : 'none'; }
   if (existing) {
     const changed = existing.alarm !== f.alarm;
+    // steps and photos that were added or changed elsewhere since the editor opened stay (another device, or a person this task is shared with)
+    const mSubs = cleanSubs(mergeSteps(editBase.subtasks, editSubs, existing.subtasks || [])).slice(0, MAX_SUBS), mPhotos = cleanPhotos(mergePhotoRefs(editBase.photos, editPhotos, existing.photos || []), MAX_PHOTOS);
+    f.subtasks = mSubs; f.photos = mPhotos;
     upsert({ ...existing, ...f, alarmFired: changed ? false : existing.alarmFired }, { silent: true });
+    editBase = listsOf(f);
+    if (canon(mSubs) !== canon(cleanSubs(editSubs)) || canon(mPhotos) !== canon(cleanPhotos(editPhotos, MAX_PHOTOS))) applyEditorLists(mSubs, mPhotos);
   } else {
     const t = normalize({ ...f, id: newId(), order: topOrder(), createdAt: new Date().toISOString(), alarmFired: false });
     upsert(t, { silent: true });
-    state.editingId = t.id;
+    state.editingId = t.id; editBase = listsOf(t);
     $('#editor-title').textContent = 'Edit task'; $('#f-delete').hidden = false; $('#f-share').hidden = false;
   }
   autoStatus('saved');
@@ -1298,6 +1333,8 @@ $('#editor-form').addEventListener('submit', (e) => {
     const t = state.tasks.find((x) => x.id === state.editingId);
     if (t) {
       const changed = t.alarm !== alarm;
+      base.subtasks = cleanSubs(mergeSteps(editBase.subtasks, editSubs, t.subtasks || [])).slice(0, MAX_SUBS); // what was added elsewhere meanwhile stays
+      base.photos = cleanPhotos(mergePhotoRefs(editBase.photos, editPhotos, t.photos || []), MAX_PHOTOS);
       upsert({ ...t, ...base, alarmFired: changed ? false : t.alarmFired });
       toast('Saved');
     }
@@ -2250,7 +2287,7 @@ async function handleAuth(user) {
   unsubscribe = cloud.subscribe(user.uid, (docs, meta) => {
     state.pending = new Set(docs.filter((d) => d.__pending).map((d) => String(d.id)));
     setAll(docs.map((d, i) => normalize(d, i)));
-    persist(); purgeExpired();
+    persist(); purgeExpired(); syncEditorLists();
     if (!meta.fromCache) { mirrorBoot.tasks = true; bootMirror(); }
     setSync(!navigator.onLine ? 'offline' : meta.hasPendingWrites || meta.fromCache ? 'syncing' : 'synced');
     if (!meta.fromCache) { flushPendingAct(); ackEchoes(); clearTimeout(photoSyncT); photoSyncT = setTimeout(() => ph.syncAll(state.tasks.flatMap(photoIdsOf)).catch(() => {}), 1500); }
@@ -2453,6 +2490,7 @@ const UPDATE_HISTORY = [ // [date, title, detail], oldest first
   ["2026-11-22", "Shared lists and group notices", "Share a whole section as a list: tap Share list on a section header, pick friends or a group board, and every task in it is shared, including tasks you add to that section later. Group owners can now post notices that every member sees at the top of the group board, pin the important ones and send a notification to the members. Tapping the notification opens the group."],
   ["2026-11-24", "No more lost text when two people edit", "If you and someone else change the same title or notes at the same time, both changes are now kept. Different parts of the text are combined; if you both changed the same words, the other person\u2019s version stays and your words are added below it. Your cursor stays where it was."],
   ["2026-11-26", "Longer titles, steps and notes", "Notes can now hold up to 100,000 characters, a checklist step up to 2,000 and a task title up to 500, so long plans and pasted documents are no longer cut off. This also applies to shared tasks. If a device runs out of room the app now tells you instead of failing silently."],
+  ["2026-11-28", "Checklist steps and photos no longer disappear", "Fixed a bug where a step or photo added on another device, or by a person you share the task with, could be wiped out when you saved the task a moment later. Now both changes are kept, and the other person\u2019s steps and photos appear in your open editor without moving your cursor."],
 ];
 const FUTURE_UPDATES = [ // [status, title, detail]
   ["Planned", "More snooze choices", "Snooze from the notification until tomorrow or next week."],
@@ -2488,7 +2526,7 @@ $$('#history [data-htab]').forEach((b) => b.addEventListener('click', () => rend
 $('#hist-ok').addEventListener('click', () => $('#history').close());
 
 /* ---------- What's new (announcement shown once per update) ---------- */
-const APP_UPDATE = { id: '2026-11-26-longer-text', label: 'Latest update: 26 November 2026' };
+const APP_UPDATE = { id: '2026-11-28-checklist-sync', label: 'Latest update: 28 November 2026' };
 function renderWhatsNew() {
   $('#wn-ver').textContent = APP_UPDATE.label;
   const since = '2026-10-15', days = new Map();

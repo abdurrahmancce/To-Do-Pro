@@ -55,3 +55,50 @@ export function moveCursor(old, now, pos) {
   if (pos <= p) return pos;
   return Math.max(0, Math.min(now.length, pos + (now.length - old.length)));
 }
+
+/* =====================================================
+   Lists of things with an id (checklist steps, photo references)
+   mergeList(base, mine, theirs, mergeItem)
+     base    the list both people started from
+     mine    my version
+     theirs  the version that is saved right now
+   - a thing only they added or only I added:  kept
+   - I removed it:                             removed (even if they changed it)
+   - they removed it and I did not change it:  removed
+   - they removed it but I changed it:         kept (mine)
+   - both changed the same thing:              mergeItem decides (default: mine)
+   An empty `base` means "unknown": nothing is ever removed then, so nothing can be lost.
+   Order: theirs first, then what only I added.
+   ===================================================== */
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+export function mergeList(base, mine, theirs, mergeItem) {
+  base = Array.isArray(base) ? base : []; mine = Array.isArray(mine) ? mine : []; theirs = Array.isArray(theirs) ? theirs : [];
+  const B = new Map(base.map((x) => [x.id, x])), M = new Map(mine.map((x) => [x.id, x])), T = new Map(theirs.map((x) => [x.id, x]));
+  const out = [];
+  for (const t of theirs) {
+    const b = B.get(t.id), m = M.get(t.id);
+    if (!b) { out.push(m && !same(m, t) && mergeItem ? mergeItem(undefined, m, t) : t); continue; } // they added it
+    if (!m) continue; // I removed it
+    out.push(same(m, b) ? t : same(t, b) ? m : mergeItem ? mergeItem(b, m, t) : m);
+  }
+  for (const m of mine) {
+    if (T.has(m.id)) continue;
+    const b = B.get(m.id);
+    if (!b || !same(m, b)) out.push(m); // I added it, or they removed it but I changed it
+  }
+  return out;
+}
+/* photo references { id, cap } */
+export const mergePhotoRefs = (base, mine, theirs) => mergeList(base, mine, theirs);
+/* checklist steps { id, text, done, photos } */
+export function mergeSteps(base, mine, theirs) {
+  return mergeList(base, mine, theirs, (b, m, t) => {
+    if (!b) return { ...t, text: m.text || t.text, done: !!(m.done || t.done), photos: mergePhotoRefs([], m.photos, t.photos) };
+    return {
+      ...t,
+      text: merge3(b.text, m.text, t.text),
+      done: m.done !== b.done ? m.done : t.done,
+      photos: mergePhotoRefs(b.photos, m.photos, t.photos),
+    };
+  });
+}

@@ -795,6 +795,51 @@ const stored = (p, k = 'tasks-pro') => p.evaluate((k) => JSON.parse(localStorage
     await lp.context().close();
   }
 
+  // ---------- steps and photos added elsewhere are never overwritten ----------
+  {
+    const dp = await newPage(b, { cloud: true, user: true });
+    await dp.waitForTimeout(400);
+    await dp.fill('#q-title', 'Two devices'); await dp.press('#q-title', 'Enter'); await dp.waitForTimeout(300);
+    await T('steps: a step added on another device stays when this editor saves', async () => {
+      await dp.click('.task:has-text("Two devices") .t-title'); await dp.waitForSelector('#editor[open]');
+      await dp.fill('#subs-new', 'first'); await dp.press('#subs-new', 'Enter'); await dp.waitForTimeout(900);
+      const id = await dp.evaluate(() => window.__fake.tasks().find((t) => t.title === 'Two devices').id);
+      await dp.evaluate((i) => window.__fake.remoteEdit(i, (t) => { t.subtasks.push({ id: 'remote1', text: 'from phone', done: false, photos: [{ id: 'rp1', cap: '' }] }); }), id);
+      await dp.waitForFunction(() => /from phone/.test([...document.querySelectorAll('#subs-list .sub-text')].map((i) => i.value).join('|')));
+      await dp.fill('#subs-new', 'second'); await dp.press('#subs-new', 'Enter'); await dp.waitForTimeout(900);
+      const r = await dp.evaluate(() => window.__fake.tasks().find((t) => t.title === 'Two devices').subtasks.map((s) => s.text + (s.photos && s.photos.length ? '+photo' : '')).join('|'));
+      return r === 'first|from phone+photo|second' || r;
+    });
+    await T('steps: pressing Done keeps what another device added', async () => {
+      const id = await dp.evaluate(() => window.__fake.tasks().find((t) => t.title === 'Two devices').id);
+      await dp.evaluate((i) => window.__fake.remoteEdit(i, (t) => { t.subtasks.push({ id: 'remote2', text: 'later from phone', done: false, photos: [] }); }), id);
+      await dp.waitForFunction(() => /later from phone/.test([...document.querySelectorAll('#subs-list .sub-text')].map((i) => i.value).join('|')));
+      await dp.click('#f-save'); await dp.waitForTimeout(500);
+      const r = await dp.evaluate(() => window.__fake.tasks().find((t) => t.title === 'Two devices').subtasks.map((s) => s.text).join('|'));
+      return r === 'first|from phone|second|later from phone' || r;
+    });
+    await dp.context().close();
+    const op = await newPage(b, { cloud: true, user: true });
+    await op.waitForTimeout(400);
+    await op.evaluate(() => { window.__social.fships.set('u1_u2', { members: ['u1', 'u2'], requester: 'u2', status: 'accepted' }); });
+    await op.fill('#q-title', 'Owner steps'); await op.press('#q-title', 'Enter'); await op.waitForTimeout(300);
+    await T('steps: a step a friend adds to a shared task stays when the owner saves', async () => {
+      await op.click('#btn-select'); await op.click('.task:has-text("Owner steps") .t-title'); await op.click('#bulk-share'); await op.waitForSelector('#share[open]');
+      await op.click('[data-stab=people]'); await op.waitForSelector('[data-addf]'); await op.click('[data-addf=u2]'); await op.click('[data-apply]');
+      await op.waitForFunction(() => [...window.__shares.shares.values()].some((x) => x.ownerUid === 'u1' && x.task.title === 'Owner steps')); await op.waitForTimeout(600);
+      await op.click('#bulk-cancel');
+      await op.click('.task:has-text("Owner steps") .t-title'); await op.waitForSelector('#editor[open]');
+      await op.fill('#subs-new', 'mine one'); await op.press('#subs-new', 'Enter'); await op.waitForTimeout(900);
+      await op.evaluate(() => { const id = [...window.__shares.shares.entries()].find(([, x]) => x.ownerUid === 'u1' && x.task.title === 'Owner steps')[0]; window.__shares.rafiEdit(id, (x) => { x.subtasks.push({ id: 'rs1', text: 'rafi step', done: false, photos: [] }); return x; }); });
+      await op.waitForFunction(() => /rafi step/.test([...document.querySelectorAll('#subs-list .sub-text')].map((i) => i.value).join('|')));
+      await op.fill('#subs-new', 'mine two'); await op.press('#subs-new', 'Enter'); await op.waitForTimeout(1200);
+      const r = await op.evaluate(() => [...window.__shares.shares.values()].find((x) => x.ownerUid === 'u1' && x.task.title === 'Owner steps').task.subtasks.map((s) => s.text).sort().join('|'));
+      return r === 'mine one|mine two|rafi step' || r;
+    });
+    await T('steps: no page errors', async () => (dp.errs.length + op.errs.length) === 0 || dp.errs.concat(op.errs).join(';'));
+    await op.context().close();
+  }
+
   // ---------- static checks ----------
   await T('all referenced local files exist (html/css/js/manifest/sw)', async () => {
     const root = ROOT; const miss = [];
