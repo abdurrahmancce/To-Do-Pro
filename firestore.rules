@@ -60,12 +60,16 @@ service cloud.firestore {
 
     // Reminder queue read by the push worker (the worker uses admin access, so it is not limited by these rules).
     match /reminders/{reminderId} {
+      function reminderOk() {
+        return request.resource.data.uid == request.auth.uid
+          && reminderId.matches('^[A-Za-z0-9_-]{1,140}$')
+          && request.resource.data.title is string && request.resource.data.title.size() <= 200
+          && (!('body' in request.resource.data) || (request.resource.data.body is string && request.resource.data.body.size() <= 300));
+      }
       allow read, delete: if request.auth != null && resource.data.uid == request.auth.uid;
-      allow create, update: if request.auth != null
-        && request.resource.data.uid == request.auth.uid
-        && reminderId.matches('^[A-Za-z0-9_-]{1,140}$')
-        && request.resource.data.title is string && request.resource.data.title.size() <= 200
-        && (!('body' in request.resource.data) || (request.resource.data.body is string && request.resource.data.body.size() <= 300));
+      allow create: if request.auth != null && reminderOk();
+      // an existing reminder can only be changed by the person it belongs to (nobody can take over somebody else's reminder id)
+      allow update: if request.auth != null && resource.data.uid == request.auth.uid && reminderOk();
     }
 
     // ---------- Friends and groups (sharing, phase 1) ----------
@@ -207,7 +211,9 @@ service cloud.firestore {
       function taskOk(t) {
         return t is map && t.title is string && t.title.size() <= 500
           && (!('notes' in t) || t.notes == null || (t.notes is string && t.notes.size() <= 100000))
-          && (!('subtasks' in t) || (t.subtasks is list && t.subtasks.size() <= 200));
+          && (!('subtasks' in t) || (t.subtasks is list && t.subtasks.size() <= 50))
+          && (!('tags' in t) || (t.tags is list && t.tags.size() <= 10))
+          && (!('photos' in t) || t.photos == null || (t.photos is list && t.photos.size() <= 10));
       }
       function listsOk(d) {
         return d.members is list && d.members.size() >= 1 && d.members.size() <= 30
@@ -274,6 +280,7 @@ service cloud.firestore {
         allow create: if signedIn() && request.auth.uid in parent().members
           && request.resource.data.keys().hasOnly(['uid', 'name', 'text', 'at'])
           && request.resource.data.uid == request.auth.uid
+          && request.resource.data.name is string && request.resource.data.name.size() <= 60
           && request.resource.data.text is string && request.resource.data.text.size() <= 200;
         allow delete: if signedIn() && parent().ownerUid == request.auth.uid;
       }

@@ -840,6 +840,25 @@ const stored = (p, k = 'tasks-pro') => p.evaluate((k) => JSON.parse(localStorage
     await op.context().close();
   }
 
+  // ---------- security hardening ----------
+  {
+    const sp = await b.newPage();
+    await sp.setContent(`<iframe id="f" src="${BASE}/"></iframe>`); await sp.waitForTimeout(1500);
+    await T('security: the app hides itself when another site puts it in a frame', async () => {
+      const fr = sp.frames().find((x) => x !== sp.mainFrame() && x.url().startsWith(BASE));
+      if (!fr) return 'frame not found';
+      const hidden = await fr.evaluate(() => getComputedStyle(document.documentElement).display === 'none');
+      return hidden || 'the framed app is still visible';
+    });
+    await sp.close();
+    const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+    await T('security: the page forbids plug-ins and a re-pointed base URL', async () => /Content-Security-Policy/.test(html) && /object-src 'none'/.test(html) && /base-uri 'self'/.test(html));
+    const rules = fs.readFileSync(path.join(ROOT, 'firestore.rules'), 'utf8');
+    await T('security: a reminder can be changed only by its owner', async () => /allow update: if request\.auth != null && resource\.data\.uid == request\.auth\.uid && reminderOk\(\)/.test(rules));
+    const worker = fs.readFileSync(path.join(ROOT, 'worker/index.js'), 'utf8');
+    await T('security: the worker checks the shared copy for a shared reminder', async () => /str\(f, 'shareId'\)/.test(worker) && /members\.includes\(uid\)/.test(worker));
+  }
+
   // ---------- static checks ----------
   await T('all referenced local files exist (html/css/js/manifest/sw)', async () => {
     const root = ROOT; const miss = [];

@@ -260,6 +260,26 @@ async function runReminders(c) {
       const pre = int(f, 'pre'), echo = bool(f, 'echo');
       if (!ID_RE.test(uid) || !ID_RE.test(id) || !ID_RE.test(docId)) { console.log(`[skip] ${docId} invalid ids`); await call(`${fs}/reminders/${encodeURIComponent(docId)}`, { method: 'DELETE' }); continue; }
       const reminderUrl = `${fs}/reminders/${docId}`;
+      const shareId = str(f, 'shareId');
+      if (shareId) { // a task somebody shared with this person: it is not in this person's own tasks, the shared copy decides
+        const sRes = ID_RE.test(shareId) ? await call(`${fs}/shares/${shareId}`) : null;
+        const sd = sRes && sRes.ok ? (await sRes.json()).fields : null, st = sd?.task?.mapValue?.fields;
+        const members = (sd?.members?.arrayValue?.values || []).map((v) => v.stringValue);
+        const stale = !st || !members.includes(uid) || bool(st, 'completed') || str(st, 'alarm') !== alarm || sd.ring?.booleanValue === false;
+        await call(reminderUrl, { method: 'DELETE' }); // first, so a crash can never repeat the push (an alarm that moves is mirrored again by the app)
+        if (stale) { console.log(`[skip] ${docId} shared reminder stale`); continue; }
+        const dRes = await call(`${fs}/users/${uid}/devices?pageSize=20`);
+        const devices = dRes.ok ? ((await dRes.json()).documents || []) : [];
+        const data = { kind: 'notice', shareId, what: 'reminder', title: ('Reminder: ' + (str(f, 'title') || 'Shared task')).slice(0, 120), body: str(f, 'body').slice(0, 200), from: '' };
+        for (const dev of devices) {
+          const tok = str(dev.fields, 'token');
+          if (!tok) continue;
+          const r = await call(`https://fcm.googleapis.com/v1/projects/${pid}/messages:send`, { method: 'POST', body: JSON.stringify({ message: { token: tok, data, webpush: { headers: { Urgency: 'high', TTL: '3600' } } } }) });
+          console.log(`[shared-reminder] ${docId} device ${dev.name.split('/').pop().slice(0, 8)}... status ${r.status}`);
+          if (r.status === 404 || r.status === 400) await call(`${fs}/users/${uid}/devices/${dev.name.split('/').pop()}`, { method: 'DELETE' }); // dead token
+        }
+        continue;
+      }
       const taskUrl = `${fs}/users/${uid}/tasks/${id}`;
 
       // Skip stale mirrors (task deleted, completed, or alarm edited since)

@@ -2,6 +2,8 @@
 <html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
+  <!-- Only directives that cannot affect sign-in or sync: no plug-ins, no re-pointed base URL, forms stay on this site -->
+  <meta http-equiv="Content-Security-Policy" content="object-src 'none'; base-uri 'self'; form-action 'self'" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>To-Do Pro</title>
   <meta name="description" content="A fast, installable to-do app with reminders that syncs across all your devices." />

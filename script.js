@@ -8,6 +8,8 @@ import { parseQuick, fmtDay, fmtTime } from './quickparse.js';
 import { isHabit, completeHabit, streakOf, weekStats } from './habits.js';
 import * as ph from './photos.js';
 import { merge3, moveCursor, mergeSteps, mergePhotoRefs } from './merge.js';
+/* Clickjacking guard: the app must not run inside another site's frame (GitHub Pages cannot send the X-Frame-Options header) */
+if (window.top !== window.self) { document.documentElement.style.display = 'none'; try { window.top.location = window.self.location; } catch { /* a browser may refuse; the page stays hidden */ } throw new Error('To-Do Pro does not run inside a frame'); }
 
 const LS = {
   local: 'tasks-pro',           // local-only task list (same key as the old version)
@@ -483,25 +485,24 @@ function startBoardSync() { syncGroupBoards(); clearInterval(boardTimer); boardT
 /* The alarm must ring on everybody's phone: a task shared with me gets its own reminder in my account */
 const sharedMirror = new Map();
 let sharedFirst = true;
+const shRid = (shareId) => `sh_${shareId}_${state.user.uid}`; // one reminder per person: members never overwrite each other's
 async function mirrorShared(online) {
   if (!cloudOn() || !window.FIREBASE_VAPID_KEY) return;
   const warn = (e) => console.warn('shared reminder failed', e?.message || e);
   const mine = sharedWithMe(), live = new Set();
   if (online && sharedFirst) { // remove reminders of shares that were taken away while this device was closed
     sharedFirst = false;
-    try { const ids = await cloud.listReminderIds(state.user.uid); ids.filter((id) => id.startsWith('sh_') && !mine.some((s) => 'sh_' + s.id === id)).forEach((id) => { cloud.deleteReminder(id).catch(() => {}); cloud.deleteReminder(id + '_echo').catch(() => {}); }); } catch (e) { warn(e); }
+    try { const ids = await cloud.listReminderIds(state.user.uid); ids.filter((id) => id.startsWith('sh_') && !mine.some((s) => shRid(s.id) === id)).forEach((id) => { cloud.deleteReminder(id).catch(() => {}); cloud.deleteReminder(id + '_echo').catch(() => {}); }); } catch (e) { warn(e); }
   }
   for (const sh of mine) {
-    const t = sh.task, id = 'sh_' + sh.id; live.add(id);
+    const t = sh.task, id = shRid(sh.id); live.add(id);
     const at = t.alarm ? new Date(t.alarm).getTime() : 0, want = at > Date.now() + 5e3 && !t.completed && sh.ring !== false;
-    const key = want ? [t.title, t.notes, t.alarm, t.alarmRepeat, preMin(), echoOn()].join('|') : '-';
+    const key = want ? [t.title, t.alarm].join('|') : '-';
     if (sharedMirror.get(id) === key) continue;
     sharedMirror.set(id, key);
     if (want) {
-      const pre = preMin(), preAt = at - pre * 60e3, early = pre > 0 && preAt > Date.now() + 60e3;
-      cloud.saveReminder({ id, uid: state.user.uid, title: t.title.slice(0, 120), body: ('Shared by ' + (sh.ownerName || 'a friend')).slice(0, 140), alarm: t.alarm, repeat: t.alarmRepeat,
-        fireAt: early ? new Date(preAt).toISOString() : t.alarm, stage: early ? 'pre' : 'main', pre, echo: echoOn() }).catch(warn);
-      cloud.deleteReminder(id + '_echo').catch(() => {});
+      cloud.saveReminder({ id, uid: state.user.uid, shareId: sh.id, title: t.title.slice(0, 120), body: ('Shared by ' + (sh.ownerName || 'a friend')).slice(0, 140), alarm: t.alarm, repeat: 'none',
+        fireAt: t.alarm, stage: 'main', pre: 0, echo: false }).catch(warn); // the worker checks the shared copy when it is due
     } else { cloud.deleteReminder(id).catch(() => {}); cloud.deleteReminder(id + '_echo').catch(() => {}); }
   }
   for (const id of [...sharedMirror.keys()]) if (!live.has(id)) { sharedMirror.delete(id); cloud.deleteReminder(id).catch(() => {}); cloud.deleteReminder(id + '_echo').catch(() => {}); }
@@ -2491,6 +2492,7 @@ const UPDATE_HISTORY = [ // [date, title, detail], oldest first
   ["2026-11-24", "No more lost text when two people edit", "If you and someone else change the same title or notes at the same time, both changes are now kept. Different parts of the text are combined; if you both changed the same words, the other person\u2019s version stays and your words are added below it. Your cursor stays where it was."],
   ["2026-11-26", "Longer titles, steps and notes", "Notes can now hold up to 100,000 characters, a checklist step up to 2,000 and a task title up to 500, so long plans and pasted documents are no longer cut off. This also applies to shared tasks. If a device runs out of room the app now tells you instead of failing silently."],
   ["2026-11-28", "Checklist steps and photos no longer disappear", "Fixed a bug where a step or photo added on another device, or by a person you share the task with, could be wiped out when you saved the task a moment later. Now both changes are kept, and the other person\u2019s steps and photos appear in your open editor without moving your cursor."],
+  ["2026-11-29", "Security hardening and shared alarms", "Alarms of shared tasks now also reach the other people\u2019s phones when the app is closed (they only rang while the app was open). A reminder can no longer be overwritten by another person, the app refuses to run inside another site\u2019s frame, and the database rules check more of what people send."],
 ];
 const FUTURE_UPDATES = [ // [status, title, detail]
   ["Planned", "More snooze choices", "Snooze from the notification until tomorrow or next week."],
@@ -2526,7 +2528,7 @@ $$('#history [data-htab]').forEach((b) => b.addEventListener('click', () => rend
 $('#hist-ok').addEventListener('click', () => $('#history').close());
 
 /* ---------- What's new (announcement shown once per update) ---------- */
-const APP_UPDATE = { id: '2026-11-28-checklist-sync', label: 'Latest update: 28 November 2026' };
+const APP_UPDATE = { id: '2026-11-29-security', label: 'Latest update: 29 November 2026' };
 function renderWhatsNew() {
   $('#wn-ver').textContent = APP_UPDATE.label;
   const since = '2026-10-15', days = new Map();
@@ -2817,7 +2819,7 @@ const sharedCtx = () => ({ cloud, user: state.user, toast, track, esc, describe:
   comments: (id, ok, bad) => cloud.subscribeComments(id, ok, bad),
   async comment(sh, text) { await cloud.addComment(sh.id, state.user.uid, myName(), text); notifyShare(sh, 'comment', `${myName()}: ${text}`, 0); track('share-comment'); },
   delComment: (sh, cid) => cloud.deleteComment(sh.id, cid),
-  left: (x) => { rememberLeft(x); cloud.deleteReminder('sh_' + x).catch(() => {}); cloud.deleteReminder('sh_' + x + '_echo').catch(() => {}); sharedMirror.delete('sh_' + x); } });
+  left: (x) => { rememberLeft(x); cloud.deleteReminder(shRid(x)).catch(() => {}); sharedMirror.delete(shRid(x)); } });
 async function openSharedTask(id) {
   try { const m = await import('./shares.js'); await m.openSharedTask(sharedCtx(), id); } catch (e) { console.error(e); toast('Could not open this shared task.'); }
 }
