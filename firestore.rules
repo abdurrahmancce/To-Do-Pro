@@ -27,7 +27,7 @@ service cloud.firestore {
           && (!('heading' in request.resource.data) || (request.resource.data.heading is string && request.resource.data.heading.size() <= 100))
           && (!('tags' in request.resource.data) || (request.resource.data.tags is list && request.resource.data.tags.size() <= 10))
           && (!('subtasks' in request.resource.data) || (request.resource.data.subtasks is list && request.resource.data.subtasks.size() <= 50))
-          && (!('photos' in request.resource.data) || (request.resource.data.photos is list && request.resource.data.photos.size() <= 10));
+          && (!('photos' in request.resource.data) || (request.resource.data.photos is list && request.resource.data.photos.size() <= 16));
       }
 
       match /devices/{deviceId} {
@@ -213,7 +213,7 @@ service cloud.firestore {
           && (!('notes' in t) || t.notes == null || (t.notes is string && t.notes.size() <= 100000))
           && (!('subtasks' in t) || (t.subtasks is list && t.subtasks.size() <= 50))
           && (!('tags' in t) || (t.tags is list && t.tags.size() <= 10))
-          && (!('photos' in t) || t.photos == null || (t.photos is list && t.photos.size() <= 10));
+          && (!('photos' in t) || t.photos == null || (t.photos is list && t.photos.size() <= 16));
       }
       function listsOk(d) {
         return d.members is list && d.members.size() >= 1 && d.members.size() <= 30

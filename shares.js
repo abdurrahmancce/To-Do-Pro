@@ -238,7 +238,7 @@ export function refreshOpen() {
   if (D.mode === 'group' && D.g && (D.g.form || D.g.annForm)) return;
   if (D.mode === 'task' && D.id) drawTask(); else if (D.mode === 'group' && !D.formOpenTyping) drawGroup();
 }
-const MAX_PH = 10, MAX_STEP_PH = 3;
+const MAX_PH = 16, MAX_STEP_PH = 3;
 const thumbs = (e, list, owner, can) => (list || []).map((p, i) => `<span class="sh-thw"><button type="button" class="sh-th" data-act="photo" data-owner="${e(owner)}" data-i="${i}" aria-label="Open photo"><img data-pid="${e(p.id)}" alt=""></button>${can ? `<button type="button" class="sh-thx" data-act="delphoto" data-owner="${e(owner)}" data-pid="${e(p.id)}" aria-label="Remove photo">×</button>` : ''}</span>`).join('');
 function hydrate(root) {
   const sh = D.ctx.getShare(D.id); if (!sh) return;

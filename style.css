@@ -1449,3 +1449,13 @@ div > .sh-thumbs:first-child, h4 + .sh-thumbs { margin-left: 0; }
 .sh-nact { display: flex; gap: 4px; margin-top: 4px; }
 .sh-nact .sh-cx { margin-left: 0; }
 #shared-task textarea#an-text { min-height: 90px; }
+
+/* ---------- error notification ---------- */
+.toast.err { align-items: flex-start; flex-wrap: wrap; max-width: min(92vw, 480px); border-left: 4px solid #ef4444; padding: 12px 12px 10px 14px; text-align: left; }
+.toast.err .err-body { flex: 1 1 220px; min-width: 0; }
+.toast.err p { margin: 4px 0 0; font-weight: 500; line-height: 1.4; }
+.toast.err .err-fix { opacity: .9; }
+.toast.err small { display: block; margin-top: 6px; opacity: .7; font-weight: 500; }
+.toast.err .err-n { font-size: 12px; font-weight: 700; padding: 1px 7px; border-radius: 10px; background: rgba(239,68,68,.25); }
+.toast.err .err-actions { display: flex; gap: 2px; align-items: center; flex-wrap: wrap; }
+.toast.err .err-actions button { min-height: 40px; }

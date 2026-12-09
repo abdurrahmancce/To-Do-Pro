@@ -8,6 +8,7 @@ import { parseQuick, fmtDay, fmtTime } from './quickparse.js';
 import { isHabit, completeHabit, streakOf, weekStats } from './habits.js';
 import * as ph from './photos.js';
 import { merge3, moveCursor, mergeSteps, mergePhotoRefs } from './merge.js';
+import { explainError } from './errors.js';
 /* Clickjacking guard: the app must not run inside another site's frame (GitHub Pages cannot send the X-Frame-Options header) */
 if (window.top !== window.self) { document.documentElement.style.display = 'none'; try { window.top.location = window.self.location; } catch { /* a browser may refuse; the page stays hidden */ } throw new Error('To-Do Pro does not run inside a frame'); }
 
@@ -90,7 +91,7 @@ let unsubscribe = null;
 let unsubShares = null;
 let installEvent = null;
 
-const MAX_SUBS = 50, MAX_PHOTOS = 10, MAX_STEP_PHOTOS = 3;
+const MAX_SUBS = 50, MAX_PHOTOS = 16, MAX_STEP_PHOTOS = 3;
 const MAX_TITLE = 500, MAX_NOTES = 100000, MAX_STEP = 2000; // longest title, notes and checklist step (the Firestore rules allow the same)
 function cleanPhotos(list, max) { // photo references: { id, cap }; the pictures themselves live in photos.js
   if (!Array.isArray(list)) return [];
@@ -158,7 +159,7 @@ const cacheKey = () => (state.user ? LS.cachePrefix + state.user.uid : LS.local)
 let fullWarned = 0;
 const persist = () => {
   if (lsSet(cacheKey(), JSON.stringify([...state.tasks, ...state.trash])) || cloudOn()) return; // signed-in tasks are also kept in the cloud
-  if (Date.now() - fullWarned > 60000) { fullWarned = Date.now(); toast('This device is full, so your latest changes cannot be saved here. Shorten big notes, remove photos, or sign in to keep everything in the cloud.'); }
+  if (Date.now() - fullWarned > 60000) { fullWarned = Date.now(); showError({ name: 'QuotaExceededError', message: 'localStorage is full' }, 'storage'); }
 };
 function setAll(list) { // split a stored/synced list into live tasks and Trash
   state.tasks = list.filter((t) => !t.deletedAt);
@@ -1388,7 +1389,7 @@ async function addFiles(files, owner = 'task') {
   if (!list.length) return;
   const arr = ownerList(owner); if (!arr) return;
   const max = owner === 'task' ? MAX_PHOTOS : MAX_STEP_PHOTOS;
-  let added = 0, failed = 0;
+  let added = 0, failed = 0, lastErr = null;
   for (const f of list) {
     if (arr.length >= max) { toast(`You can add up to ${max} photos here`); break; }
     try {
@@ -1396,11 +1397,11 @@ async function addFiles(files, owner = 'task') {
       const id = 'p' + newId().replace(/[^A-Za-z0-9]/g, '').slice(0, 20);
       await ph.savePhoto(id, rec);
       arr.push({ id, cap: '' }); added++;
-    } catch { failed++; }
+    } catch (e) { failed++; lastErr = e; }
   }
   if (owner === 'task') renderTaskPhotos(); else { openSteps.add(owner); renderSubs(); }
   if (added) { autoSchedule(); track('photo-added'); toast(added === 1 ? 'Photo added' : `${added} photos added`); }
-  if (failed) toast(failed === 1 ? 'One file could not be added' : `${failed} files could not be added`);
+  if (failed) { toast(failed === 1 ? 'One file could not be added' : `${failed} files could not be added`); showError(lastErr || 'image could not be read', 'photos'); }
 }
 const camInput = $('#ph-cam-input'), galInput = $('#ph-gal-input');
 camInput.addEventListener('change', () => { const f = [...camInput.files]; camInput.value = ''; addFiles(f, photoOwner); });
@@ -1950,6 +1951,7 @@ function renderSyncBar() {
 function onCloudError(err) {
   console.error('Sync error', err);
   setSync('error', err?.message || String(err));
+  showError(err, 'sync');
 }
 window.addEventListener('online', () => { if (cloudOn()) { setSync('syncing'); ph.syncAll(state.tasks.flatMap(photoIdsOf)).catch(() => {}); } });
 window.addEventListener('offline', () => cloudOn() && setSync('offline'));
@@ -2245,7 +2247,7 @@ async function handleAuth(user) {
     return;
   }
   state.user = user; lsSet(LS.lastUid, user.uid);
-  ph.setErrorHandler((e) => { console.warn('[photos] upload failed', e?.code || e); if (e?.code === 'permission-denied') toast('Photos cannot sync yet: publish the latest Firestore rules.'); });
+  ph.setErrorHandler((e) => { console.warn('[photos] upload failed', e?.code || e); showError(e, 'photos'); });
   ph.setRemote({ get: (id) => cloud.getPhoto(user.uid, id), put: (id, rec) => cloud.savePhoto(user.uid, id, rec), del: (id) => cloud.deletePhoto(user.uid, id) });
   import('./auth.js').then((a) => { a.clearGuest(); a.hideLogin(); }).catch(() => {});
   setAll(loadList(cacheKey()));
@@ -2418,11 +2420,11 @@ function boot() {
 
 
 /* ---------- Report a bug and error notice ---------- */
-function bugReportURL() {
+function bugReportURL(x) {
   const errs = window.tpErrors?.read() || [];
   const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
   const lines = [
-    '**What happened?**', '', '', '**What did you expect?**', '', '', '**Steps to reproduce**', '1. ', '',
+    '**What happened?**', x ? `The app showed this error: ${x.title} (${x.code}) while working on: ${x.where || 'the app'}.` : '', '', '**What did you expect?**', '', '', '**Steps to reproduce**', '1. ', '',
     '---', '_Diagnostics (no task content is included):_',
     `- App update: ${APP_UPDATE.id}`,
     `- Browser: ${navigator.userAgent}`,
@@ -2432,15 +2434,39 @@ function bugReportURL() {
     errs.length ? '- Recent errors:' : '- Recent errors: none',
     ...errs.slice(-4).map((e) => `  - ${e.t.slice(0, 19)} ${e.m} (${e.s})`),
   ];
-  const q = new URLSearchParams({ title: 'Bug: ', body: lines.join('\n'), labels: 'bug' });
+  const q = new URLSearchParams({ title: x ? `Bug: ${x.code}` : 'Bug: ', body: lines.join('\n'), labels: 'bug' });
   return `https://github.com/abdurrahmancce/To-Do-Pro/issues/new?${q}`.slice(0, 7000);
 }
 $('#btn-report-bug')?.addEventListener('click', (e) => { e.currentTarget.href = bugReportURL(); track('report-bug'); });
-let errToastShown = false;
-window.addEventListener('tp-error', () => {
-  if (errToastShown) return; errToastShown = true; // once per visit, so it never nags
-  toast('Something went wrong. If it keeps happening, open Account \u2192 Report a bug.', { duration: 7000 });
-});
+/* Error notification: any error the app meets is shown in plain words, with what to do and a short code, so it can be understood and fixed later */
+const errShown = new Map();
+function errorDetails(x) {
+  return ['To-Do Pro error report', `Time: ${new Date().toISOString()}`, `Error: ${x.code} (${x.title})`, `Where: ${x.where || 'app'}`, `Message: ${x.detail}`,
+    `App update: ${APP_UPDATE.id}`, `Browser: ${navigator.userAgent}`, `Online: ${navigator.onLine ? 'yes' : 'no'}, signed in: ${state.user ? 'yes' : 'no'}, sync: ${state.sync}`, '(No task content is included.)'].join('\n');
+}
+function showError(err, where = '') {
+  const x = explainError(err, where);
+  if (x.code === 'NO-CONNECTION' && !navigator.onLine) return; // the sync bar already says the device is offline
+  const key = x.code + '|' + x.where, old = errShown.get(key);
+  if (old && old.el.isConnected) { old.n++; old.badge.textContent = `\u00d7${old.n}`; old.badge.hidden = false; return; } // the same problem again: count it, do not stack it
+  const host = $('#toasts');
+  while ($$('.toast.err', host).length >= 3) $('.toast.err', host).remove();
+  const el = document.createElement('div'); el.className = 'toast err'; el.setAttribute('role', 'alert');
+  el.innerHTML = `<div class="err-body"><strong>${esc(x.title)}</strong> <span class="err-n" hidden></span><p>${esc(x.what)}</p><p class="err-fix">${esc(x.fix)}</p><small>Error code: ${esc(x.code)}${x.where ? ' \u00b7 ' + esc(x.where) : ''}</small></div>
+    <div class="err-actions"><button type="button" data-e="copy">Copy details</button><button type="button" data-e="report">Report</button><button type="button" data-e="x" aria-label="Dismiss">\u00d7</button></div>`;
+  const entry = { el, n: 1, badge: el.querySelector('.err-n') };
+  errShown.set(key, entry);
+  el.addEventListener('click', async (e) => {
+    const k = e.target.closest('[data-e]')?.dataset.e;
+    if (k === 'x') el.remove();
+    else if (k === 'report') { window.open(bugReportURL(x), '_blank', 'noopener'); track('report-bug'); }
+    else if (k === 'copy') { try { await navigator.clipboard.writeText(errorDetails(x)); toast('Details copied. Paste them when you ask for help.'); } catch { toast('Could not copy. Take a screenshot of this message instead.'); } }
+  });
+  host.appendChild(el);
+  setTimeout(() => el.remove(), 90000);
+}
+window.showError = showError;
+window.addEventListener('tp-error', (e) => { const d = e.detail || {}; showError({ code: d.c, message: d.m }, d.s === 'promise' ? 'background task' : 'app'); });
 
 /* ---------- Update history and future updates (Account \u2192 Update history) ---------- */
 const UPDATE_HISTORY = [ // [date, title, detail], oldest first
@@ -2493,6 +2519,7 @@ const UPDATE_HISTORY = [ // [date, title, detail], oldest first
   ["2026-11-26", "Longer titles, steps and notes", "Notes can now hold up to 100,000 characters, a checklist step up to 2,000 and a task title up to 500, so long plans and pasted documents are no longer cut off. This also applies to shared tasks. If a device runs out of room the app now tells you instead of failing silently."],
   ["2026-11-28", "Checklist steps and photos no longer disappear", "Fixed a bug where a step or photo added on another device, or by a person you share the task with, could be wiped out when you saved the task a moment later. Now both changes are kept, and the other person\u2019s steps and photos appear in your open editor without moving your cursor."],
   ["2026-11-29", "Security hardening and shared alarms", "Alarms of shared tasks now also reach the other people\u2019s phones when the app is closed (they only rang while the app was open). A reminder can no longer be overwritten by another person, the app refuses to run inside another site\u2019s frame, and the database rules check more of what people send."],
+  ["2026-12-07", "16 photos per task and clear error messages", "A task can now hold up to 16 photos (a checklist step still holds 3). When something goes wrong the app now shows a message in plain words: what happened, what to do and a short error code, with Copy details and Report buttons so the problem can be found and fixed."],
 ];
 const FUTURE_UPDATES = [ // [status, title, detail]
   ["Planned", "More snooze choices", "Snooze from the notification until tomorrow or next week."],
@@ -2528,7 +2555,7 @@ $$('#history [data-htab]').forEach((b) => b.addEventListener('click', () => rend
 $('#hist-ok').addEventListener('click', () => $('#history').close());
 
 /* ---------- What's new (announcement shown once per update) ---------- */
-const APP_UPDATE = { id: '2026-11-29-security', label: 'Latest update: 29 November 2026' };
+const APP_UPDATE = { id: '2026-12-07-error-notices', label: 'Latest update: 7 December 2026' };
 function renderWhatsNew() {
   $('#wn-ver').textContent = APP_UPDATE.label;
   const since = '2026-10-15', days = new Map();

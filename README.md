@@ -76,11 +76,12 @@ https://github.com/user-attachments/assets/cb3177fe-68b8-49ea-9f75-c5d787bb76d6
 - ⚡ **Smart quick add**: type `Call mom tomorrow 6pm !high @family` and the date, time, priority and tag are filled in for you. Common Bangla and Banglish time words are understood too.
 - 🎯 Priorities (low, medium, high), due dates, sections, notes
 - ✅ **Checklist (subtasks):** break a task into steps, tick each with a ✔ right from the task list, see progress like `3/4`. Paste a list to add one step per line. Up to 50 steps per task.
-- 📷 **Photos:** attach pictures to a task or to a single checklist step. Use the camera, pick several from the gallery or paste a screenshot. Each picture can have a description, opens full screen and syncs across your devices. Pictures are shrunk on your phone before they are stored (up to 10 per task and 3 per step).
+- 📷 **Photos:** attach pictures to a task or to a single checklist step. Use the camera, pick several from the gallery or paste a screenshot. Each picture can have a description, opens full screen and syncs across your devices. Pictures are shrunk on your phone before they are stored (up to 16 per task and 3 per step).
 - 👥 **Friends and groups:** add friends with a private code or link, create groups and invite people (Account → Friends and groups).
 - 📋 **Shared lists:** tap **Share list** on a section header, choose friends or a group board, and every task in that section is shared, including tasks you add to it later. Change the people or stop sharing from the same button.
 - 📣 **Group notices:** a group owner posts notices that every member sees at the top of the group board. Pin the important ones and send a notification to the members.
 - 🔄 **Steps and photos stay put:** a step or photo added on another device, or by a person you share the task with, is merged with yours when you save, never overwritten.
+- 🚨 **Clear error messages:** when something goes wrong the app says what happened and what to do, with a short error code, a Copy details button and a Report button.
 - 🔒 **Private by design:** your tasks, photos and settings can be read only by you; shared tasks only by the people you add. See [SECURITY.md](SECURITY.md).
 - 📝 **Long text:** notes up to 100,000 characters, checklist steps up to 2,000 and titles up to 500, also in shared tasks.
 - 🔀 **Two people, one text:** when you and a friend edit the same notes at the same time, both changes are kept instead of the last save winning. Your cursor stays where it is.

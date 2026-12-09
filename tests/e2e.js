@@ -859,6 +859,43 @@ const stored = (p, k = 'tasks-pro') => p.evaluate((k) => JSON.parse(localStorage
     await T('security: the worker checks the shared copy for a shared reminder', async () => /str\(f, 'shareId'\)/.test(worker) && /members\.includes\(uid\)/.test(worker));
   }
 
+  // ---------- 16 photos and error notifications ----------
+  {
+    const lp = await newPage(b, { cloud: true, user: true, vp: { width: 1000, height: 900 } });
+    const mkp = async (label) => Buffer.from(await lp.evaluate((label) => { const c = document.createElement('canvas'); c.width = 240; c.height = 160; const x = c.getContext('2d'); x.fillStyle = '#4a90d9'; x.fillRect(0, 0, 240, 160); x.fillStyle = '#fff'; x.fillText(label, 20, 80); return c.toDataURL('image/png').split(',')[1]; }, label), 'base64');
+    await lp.click('#btn-new-side'); await lp.fill('#f-title', 'sixteen');
+    await T('photos: a task takes up to 16 pictures and says so when it is full', async () => {
+      const files = []; for (let i = 0; i < 17; i++) files.push({ name: `p${i}.png`, mimeType: 'image/png', buffer: await mkp('p' + i) });
+      await lp.setInputFiles('#ph-gal-input', files);
+      await lp.waitForFunction(() => /16\/16/.test(document.querySelector('#task-photos .ph-count')?.textContent || ''), null, { timeout: 20000 });
+      await lp.waitForFunction(() => /up to 16 photos/.test(document.querySelector('#toasts').textContent));
+      return true;
+    });
+    await lp.context().close();
+    const en = await newPage(b);
+    await T('error notice: a refused change is explained, counted once and can be dismissed', async () => {
+      await en.evaluate(() => { const e = Object.assign(new Error('Missing or insufficient permissions.'), { code: 'permission-denied' }); window.showError(e, 'sync'); window.showError(e, 'sync'); });
+      const t = await en.innerText('.toast.err'), n = (await en.$$('.toast.err')).length;
+      if (!(n === 1 && /Not allowed/.test(t) && /NOT-ALLOWED/.test(t) && /\u00d72/.test(t) && /publish the latest Firestore rules/.test(t))) return t;
+      await en.click('.toast.err [data-e=x]'); return (await en.$$('.toast.err')).length === 0;
+    });
+    await T('error notice: an unhandled rejection with a code gets a matching message', async () => {
+      await en.evaluate(() => { Promise.reject(Object.assign(new Error('Quota exceeded.'), { code: 'resource-exhausted' })); });
+      await en.waitForSelector('.toast.err'); const t = await en.innerText('.toast.err');
+      return (/Limit reached/.test(t) && /LIMIT-REACHED/.test(t)) || t;
+    });
+    await T('error notice: Copy details answers, and being offline is left to the sync bar', async () => {
+      await en.click('.toast.err [data-e=copy]');
+      await en.waitForFunction(() => /Details copied|Could not copy/.test(document.querySelector('#toasts').textContent));
+      await en.click('.toast.err [data-e=x]');
+      await en.context().setOffline(true);
+      await en.evaluate(() => window.showError(new Error('Failed to fetch'), 'sync'));
+      const n = (await en.$$('.toast.err')).length; await en.context().setOffline(false);
+      return n === 0 || `${n} notices while offline`;
+    });
+    await en.context().close();
+  }
+
   // ---------- static checks ----------
   await T('all referenced local files exist (html/css/js/manifest/sw)', async () => {
     const root = ROOT; const miss = [];
