@@ -116,8 +116,8 @@ async function onPeopleClick(e) {
         if (!arr.length) throw new Error('Add at least one person first.');
         for (const t of ctx.tasks) {
           const cur = ctx.shareOf(t);
-          if (cur) await ctx.cloud.updateShareMembers(cur.id, me, arr, viewers, P.group);
-          else { const id = await ctx.cloud.createShare(me, ctx.myName, t, arr, viewers, P.group ? { groupId: P.group.id, groupName: P.group.name } : {}); ctx.attach(t, id); }
+          if (cur) await ctx.cloud.updateShareMembers(cur.id, me, arr, viewers, P.group, ctx.toast);
+          else { const id = await ctx.cloud.createShare(me, ctx.myName, t, arr, viewers, P.group ? { groupId: P.group.id, groupName: P.group.name, onSkip: ctx.toast } : { onSkip: ctx.toast }); ctx.attach(t, id); }
         }
         if (P.list) ctx.saveList({ heading: P.list.heading, people: arr, viewers, group: P.group });
         ctx.toast(P.list ? `The list is shared with ${arr.length} ${arr.length === 1 ? 'person' : 'people'}` : `Shared with ${arr.length} ${arr.length === 1 ? 'person' : 'people'}`); ctx.track('share-people');

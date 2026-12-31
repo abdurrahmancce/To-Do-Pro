@@ -1459,3 +1459,12 @@ div > .sh-thumbs:first-child, h4 + .sh-thumbs { margin-left: 0; }
 .toast.err .err-n { font-size: 12px; font-weight: 700; padding: 1px 7px; border-radius: 10px; background: rgba(239,68,68,.25); }
 .toast.err .err-actions { display: flex; gap: 2px; align-items: center; flex-wrap: wrap; }
 .toast.err .err-actions button { min-height: 40px; }
+
+/* Delete account */
+.da-row { display: grid; gap: 6px; margin: 12px 0; }
+.da-row[hidden] { display: none; }
+.da-row input { width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface); color: inherit; font: inherit; }
+.da-danger { background: #c62f42; border-color: #c62f42; color: #fff; }
+.da-danger:disabled { opacity: .5; }
+#da-msg.bad { color: #e5566a; }
+#btn-delete-account { margin-top: 8px; }

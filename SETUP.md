@@ -58,6 +58,17 @@ window.FIREBASE_CONFIG = {
 
 ---
 
+## App Check (recommended, do it after the app is live)
+
+App Check makes the database accept requests only from your website.
+
+1. In Google Cloud Console (same project), open **reCAPTCHA** (reCAPTCHA Enterprise), create a **Website** key and add your domain (for example `abdurrahmancce.github.io`). Do not add `localhost`.
+2. In Firebase Console, open **App Check → Apps**, choose your web app, register **reCAPTCHA Enterprise** and paste the site key.
+3. Put the same site key in `firebase-config.js`: `window.APPCHECK_SITE_KEY = '...';` and publish the app.
+4. Watch **App Check → APIs** for a few days. When almost all requests are **verified**, press **Enforce** for Cloud Firestore (then Authentication).
+
+Do not enforce before step 4: visitors with an old copy of the app would be blocked. The reminder worker uses a service account, so enforcement does not affect it. To test on `localhost` after enforcing, add the debug token shown in the browser console under **App Check → Manage debug tokens**. reCAPTCHA has a free monthly allowance; check the current limit on Google's pricing page.
+
 ## 4. Host the app online
 
 To use the app on a phone, host it on an HTTPS site (this is also required for installing it). GitHub Pages, Firebase Hosting, Netlify, Vercel and Cloudflare Pages all work.

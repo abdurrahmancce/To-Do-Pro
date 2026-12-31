@@ -107,6 +107,8 @@ https://github.com/user-attachments/assets/cb3177fe-68b8-49ea-9f75-c5d787bb76d6
 - 🔑 Optional Google sign-in · 👤 optional guest mode (data stays on that device)
 - ☁️ Firebase Firestore sync with offline cache. Edits made offline sync when you reconnect.
 - 🎬 Animated login screen shown in English and Bangla side by side
+- 🗑️ **Delete account:** removes your tasks, photos, reminders, friends, your groups and shared tasks, then the sign-in itself (Account → Delete account)
+- 🔐 **Hardened:** Content Security Policy, expiring notification signatures, only friends or group members can be added to shared tasks, optional Firebase App Check, and signing out stops notifications on that device
 
 ### 🔔 Reminders
 - 🔊 In-app alarm popup with sound (custom length), **Done** and **Snooze**
@@ -161,7 +163,7 @@ https://github.com/user-attachments/assets/cb3177fe-68b8-49ea-9f75-c5d787bb76d6
 3. It checks the task is still valid (not deleted, completed or edited), then sends a push to every registered device of that user.
 4. It marks the task as fired, or schedules the next repeat.
 5. A backup reminder is queued 90 seconds later and cancelled if you act on the first one.
-6. The notification's **Done** and **Snooze** buttons call the worker's `/act` endpoint with an HMAC signature, so no login is needed on the notification.
+6. The notification's **Done** and **Snooze** buttons call the worker's `/act` endpoint with an HMAC signature that expires after 7 days, so no login is needed on the notification.
 
 </details>
 
@@ -210,7 +212,7 @@ New here? The app offers a short guided tour the first time you open it. Replay 
    git push
    ```
 2. 🔢 Bump `VERSION` in `sw.js` on every release so installed apps refresh.
-   📣 Update `APP_UPDATE` and `WHATS_NEW` in `script.js` so users see the new announcement.
+   📣 Update `APP_UPDATE` and `UPDATE_HISTORY` in `script.js` so users see the new announcement.
 3. ⚙️ If `worker/index.js` changed: `cd worker` then `npx wrangler deploy`.
 4. 📜 If `firestore.rules` changed: paste it in the Firebase console and **keep the previous rules for rollback**.
 5. ⏳ Wait 1-2 minutes, then reload the app twice (or close and reopen the installed app). The first reload fetches the new files, the second runs them.
@@ -222,7 +224,8 @@ New here? The app offers a short guided tour the first time you open it. Replay 
 
 | File | Purpose |
 |---|---|
-| 🧱 `index.html`, `style.css`, `script.js` | App UI and logic |
+| 🧱 `index.html`, `style.css`, `script.js`, `theme.js` | App UI and logic |
+| 🧭 `tour.js`, `account.js` | First-time tour; sign out and delete account |
 | 🔑 `auth.js` | Animated bilingual email and password login screen |
 | ☁️ `cloud.js` | Firebase Auth, Firestore sync, push registration, friends, groups and shared tasks |
 | 👥 `social.js` | Friends and groups panel (friend code, requests, groups, invite links), loaded on demand |
@@ -232,7 +235,8 @@ New here? The app offers a short guided tour the first time you open it. Replay 
 | 🩺 `errlog.js` | Records recent errors on the device for Report a bug (no network, no task data) |
 | 📊 `analytics.js` | Optional GoatCounter loader and feature counters (off until a site code is set) |
 | 🖼️ `docs/screenshots/` | Screenshots used in this README |
-| 🧪 `tests/` | Automated end-to-end tests (`npm test`) |
+| 🧪 `tests/` | End-to-end tests (`npm test`), unit tests and database rule tests (`npm run test:rules`) |
+| ⚙️ `.github/workflows/` | Runs the tests on GitHub after every push |
 | 📖 `help.html` | User guide (English and Bangla) |
 | 📴 `sw.js`, `manifest.webmanifest`, `icons/` | Offline cache, push handling, install metadata |
 | ⚙️ `firebase-config.js` | Firebase web config and worker URL |

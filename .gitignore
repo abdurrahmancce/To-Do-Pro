@@ -2,3 +2,8 @@ worker/.wrangler/
 
 tests/output/
 tests/node_modules/
+
+# local emulator logs
+*-debug.log
+.firebase/
+tests/package-lock.json

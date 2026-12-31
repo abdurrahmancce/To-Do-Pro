@@ -11,12 +11,17 @@ npx playwright install chromium
 npm test
 ```
 
-Needs Node 18+. Screenshots and temporary files go to `tests/output/` (ignored by Git).
+Needs Node 22+. Screenshots and temporary files go to `tests/output/` (ignored by Git).
 If Chromium is already installed elsewhere, set `CHROMIUM_PATH` to its executable.
+
+## Database rules
+
+`rules-test.mjs` checks `firestore.rules` against the local Firestore emulator (needs Java 21): `npm run test:rules`.
+GitHub runs all tests after every push (`.github/workflows/test.yml`). Wait for a green result before publishing changed rules.
 
 ## What is not covered
 
-Real Firebase, Google sign-in, push delivery and the live Firestore rules cannot run here. After each deploy, check by hand: sign in, add a task with an alarm, confirm a document appears in the `reminders` collection, sign out and sign back in.
+Real Firebase, Google sign-in, push delivery cannot run here. After each deploy, check by hand: sign in, add a task with an alarm, confirm a document appears in the `reminders` collection, sign out and sign back in.
 
 ## Adding a test
 

@@ -40,6 +40,7 @@ const stored = (p, k = 'tasks-pro') => p.evaluate((k) => JSON.parse(localStorage
 
 
   const b = await chromium.launch({
+    channel: process.env.CHROMIUM_PATH ? undefined : 'chromium', // the full browser: service workers work on the test host name
     executablePath: process.env.CHROMIUM_PATH || undefined,
     // lets the service-worker test use a host name other than localhost (the app treats localhost as development)
     args: [`--host-resolver-rules=MAP todo.test 127.0.0.1`, `--unsafely-treat-insecure-origin-as-secure=http://todo.test:${PORT}`],
@@ -186,6 +187,35 @@ const stored = (p, k = 'tasks-pro') => p.evaluate((k) => JSON.parse(localStorage
   });
   await cl.context().close();
 
+  // ---------- delete account ----------
+  const del = await newPage(b, { cloud: true, user: true });
+  await T('delete account: needs the word and the right password', async () => {
+    await del.fill('#q-title', 'to be erased'); await del.press('#q-title', 'Enter'); await del.waitForTimeout(300);
+    await del.click('[data-open-account]:visible'); await del.click('#btn-delete-account');
+    const early = await del.isDisabled('#da-go');
+    await del.fill('#da-word', 'delete'); await del.fill('#da-pass', 'wrong'); await del.click('#da-go'); await del.waitForTimeout(300);
+    const msg = await del.textContent('#da-msg'), kept = (await del.evaluate(() => window.__fake.tasks().length)) === 1;
+    return (early && kept && /not correct/.test(msg)) || `early=${early} kept=${kept} msg=${msg}`;
+  });
+  await T('delete account: removes data and local copies', async () => {
+    await del.evaluate(() => { localStorage.setItem('tasks-pro-uploaded-backup', '[1]'); localStorage.setItem('tp-errors', '[1]'); });
+    await del.fill('#da-pass', 'right-password'); await del.click('#da-go'); await del.waitForTimeout(3000);
+    const r = await del.evaluate(() => ({ done: sessionStorage.__deleted, left: Object.keys(localStorage).filter((k) => /^tasks-cache-|uploaded-backup|tp-errors|tp-last-uid/.test(k) && localStorage.getItem(k)) }));
+    return (r.done === '1' && r.left.length === 0) || JSON.stringify(r);
+  });
+  await del.context().close();
+
+  // ---------- content security policy ----------
+  const csp = await newPage(b, { cloud: true, user: true });
+  await T('CSP: app pages raise no policy violations', async () => {
+    await csp.evaluate(() => { window.__csp = []; document.addEventListener('securitypolicyviolation', (e) => window.__csp.push(e.violatedDirective + ' ' + e.blockedURI)); });
+    await csp.fill('#q-title', 'csp task'); await csp.press('#q-title', 'Enter'); await csp.waitForTimeout(300);
+    await csp.click('[data-open-account]:visible'); await csp.waitForTimeout(400);
+    const v = await csp.evaluate(() => window.__csp); const blocked = csp.errs.filter((x) => /Content Security Policy/i.test(x));
+    return (v.length === 0 && blocked.length === 0) || [...v, ...blocked].join(' | ');
+  });
+  await csp.context().close();
+
   // ---------- layout / responsive ----------
   for (const w of [320, 375, 768]) {
     const r = await newPage(b, { vp: { width: w, height: 800 }, seed: { key: 'tasks-pro', value: [{ id: 'r1', title: 'A very long task title that should wrap nicely without breaking the layout of the page at all', notes: 'x'.repeat(300), createdAt: new Date().toISOString(), order: 0, alarm: new Date(Date.now() + 7200e3).toISOString() }] } });
@@ -267,8 +297,10 @@ const stored = (p, k = 'tasks-pro') => p.evaluate((k) => JSON.parse(localStorage
   await er.context().close();
 
   // ---------- analytics ----------
+  const withCode = (code) => fs.readFileSync(path.join(ROOT, 'analytics.js'), 'utf8').replace(/window\.GOATCOUNTER_CODE = '[^']*';/, `window.GOATCOUNTER_CODE = '${code}';`);
   const an = await newPage(b);
-  await T('analytics: off by default, makes no outside request and track() is a safe no-op', async () => {
+  await an.route('**/analytics.js', (r) => r.fulfill({ contentType: 'text/javascript', body: withCode('') }));
+  await T('analytics: without a site code and track() is a safe no-op', async () => {
     const reqs = []; an.on('request', (r) => { if (/goatcounter|gc\.zgo\.at/.test(r.url())) reqs.push(r.url()); });
     await an.reload(); await an.waitForTimeout(500);
     const ok = await an.evaluate(() => { try { window.track('x'); return typeof window.track === 'function'; } catch (e) { return false; } });
@@ -278,7 +310,7 @@ const stored = (p, k = 'tasks-pro') => p.evaluate((k) => JSON.parse(localStorage
   {
     const ctx = await b.newContext({ serviceWorkers: 'block' }); const p = await ctx.newPage(); const hits = [];
     await p.route('**/firebase-config.js', (r) => r.fulfill({ contentType: 'text/javascript', body: 'window.FIREBASE_CONFIG={};' }));
-    await p.route('**/analytics.js', async (r) => { const t = fs.readFileSync(path.join(ROOT, 'analytics.js'), 'utf8').replace("window.GOATCOUNTER_CODE = '';", "window.GOATCOUNTER_CODE = 'demo-site';"); r.fulfill({ contentType: 'text/javascript', body: t }); });
+    await p.route('**/analytics.js', (r) => r.fulfill({ contentType: 'text/javascript', body: withCode('demo-site') }));
     await p.route('https://gc.zgo.at/count.js', (r) => r.fulfill({ contentType: 'text/javascript', body: "window.goatcounter = window.goatcounter || {}; window.goatcounter.count = function (o) { (window.__hits = window.__hits || []).push(o.path); };" }));
     await p.addInitScript((seen) => { try { localStorage.setItem('tp-seen-update', seen); } catch (e) { /* ignore */ } }, SEEN);
     await p.goto(BASE + '/'); await p.waitForTimeout(500);
@@ -287,6 +319,11 @@ const stored = (p, k = 'tasks-pro') => p.evaluate((k) => JSON.parse(localStorage
       await p.click('.task .check'); await p.waitForTimeout(300);
       const h = await p.evaluate(() => window.__hits || []); const src = await p.getAttribute('script[data-goatcounter]', 'data-goatcounter');
       return (h.includes('event/task-added') && h.includes('event/task-completed') && !h.join(' ').includes('private') && src === 'https://demo-site.goatcounter.com/count') || JSON.stringify(h) + src;
+    });
+    await T('analytics: invite and friend codes in the address are not sent', async () => {
+      await p.goto(BASE + '/?join=SECRETCODE'); await p.waitForTimeout(500);
+      const sent = await p.evaluate(() => window.goatcounter && window.goatcounter.path);
+      return (typeof sent === 'string' && !sent.includes('SECRETCODE')) || 'path=' + sent;
     });
     await ctx.close();
   }
@@ -446,7 +483,7 @@ const stored = (p, k = 'tasks-pro') => p.evaluate((k) => JSON.parse(localStorage
     });
     await T('tour: Next walks every step, then saves the done flag', async () => {
       let n = 0; while (await tp.$('#tour') && n < 12) { await tp.click('[data-tour=next]'); await tp.waitForTimeout(120); n++; }
-      return (n === 8 && (await tp.evaluate(() => localStorage.getItem('tp-tour-done'))) === '1') || `steps=${n}`;
+      return (n === 9 && (await tp.evaluate(() => localStorage.getItem('tp-tour-done'))) === '1') || `steps=${n}`;
     });
     await T('tour: Esc skips and still saves the flag', async () => {
       await tp.evaluate(() => localStorage.removeItem('tp-tour-done'));

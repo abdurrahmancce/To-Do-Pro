@@ -14,6 +14,7 @@ const BUDGET = 40; // stop starting new work after this many Firestore/FCM calls
 const ALLOWED_ORIGIN = 'https://abdurrahmancce.github.io'; // the app's origin; the notification buttons call /act from the service worker of this site
 const ID_RE = /^[A-Za-z0-9_-]{1,128}$/; // user ids and task ids end up inside Firestore REST paths, so only plain characters are allowed
 const ECHO_DELAY = 90e3; // backup push this long after the main one (cancelled if you act on it)
+const SIG_TTL = 7 * 864e5; // notification buttons stop working after 7 days
 
 export default {
   async scheduled(_event, env, ctx) { ctx.waitUntil(run(env)); },
@@ -58,10 +59,10 @@ async function accessToken(sa) {
 /* ---------- shared helpers ---------- */
 const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
 
-// Signs "uid.taskId" so a notification button can act on that one task without a login.
-async function sign(sa, uid, id) {
+// Signs "uid.taskId.expiry" so a notification button can act on that one task, for a limited time, without a login.
+async function sign(sa, uid, id, exp) {
   const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(sa.private_key), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  return hex(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`${uid}.${id}`))).slice(0, 40);
+  return hex(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`${uid}.${id}.${exp}`))).slice(0, 40);
 }
 
 function safeEqual(a, b) { // constant-time string compare
@@ -109,7 +110,7 @@ async function dismissOthers(c, uid, id) {
   } catch (e) { console.error('[dismiss] failed', e); }
 }
 
-/* ---------- notification buttons: POST /act  {uid,id,act:'done'|'snooze'|'ack',min,sig} ---------- */
+/* ---------- notification buttons: POST /act  {uid,id,act:'done'|'snooze'|'ack',min,sig,exp} ---------- */
 async function act(req, env) {
   const raw = await req.text();
   if (raw.length > 2048) throw new Error('too large');
@@ -117,7 +118,9 @@ async function act(req, env) {
   const { uid, id } = b;
   if (!ID_RE.test(String(uid)) || !ID_RE.test(String(id)) || !['done', 'snooze', 'ack'].includes(b.act)) throw new Error('bad request');
   const sa = JSON.parse(env.SERVICE_ACCOUNT_JSON);
-  if (!safeEqual(b.sig, await sign(sa, uid, id))) throw new Error('bad signature'); // checked before any Google call is made
+  const exp = Number(b.exp);
+  if (!Number.isSafeInteger(exp) || exp < Date.now()) throw new Error('expired');
+  if (!safeEqual(b.sig, await sign(sa, uid, id, exp))) throw new Error('bad signature'); // checked before any Google call is made
   const c = await makeCtx(env, sa);
   const taskUrl = `${c.fs}/users/${uid}/tasks/${id}`;
   const rem = (suffix = '') => `${c.fs}/reminders/${id}${suffix}`;
@@ -127,7 +130,8 @@ async function act(req, env) {
 
   if (b.act === 'done') {
     const dRes = await c.call(taskUrl);
-    const dt = dRes.ok ? (await dRes.json()).fields || {} : {};
+    if (!dRes.ok) throw new Error('task not found'); // a patch would otherwise create an empty task
+    const dt = (await dRes.json()).fields || {};
     const rep = c.str(dt, 'alarmRepeat') || 'none', curAlarm = c.str(dt, 'alarm');
     if ((rep === 'daily' || rep === 'weekly') && curAlarm) {
       // Repeating task = habit: check in for today and move on to the next occurrence instead of closing it.
@@ -254,8 +258,9 @@ async function runReminders(c) {
     try {
       const f = d.fields || {};
       const docId = d.name.split('/').pop();
-      const id = str(f, 'taskId') || docId;
       const stage = str(f, 'stage') || 'main';
+      // Only a backup ("echo") reminder names another document; anything else acts on its own id.
+      const id = stage === 'echo' && docId === `${str(f, 'taskId')}_echo` ? str(f, 'taskId') : docId;
       const uid = str(f, 'uid'), alarm = str(f, 'alarm'), repeat = str(f, 'repeat') || 'none';
       const pre = int(f, 'pre'), echo = bool(f, 'echo');
       if (!ID_RE.test(uid) || !ID_RE.test(id) || !ID_RE.test(docId)) { console.log(`[skip] ${docId} invalid ids`); await call(`${fs}/reminders/${encodeURIComponent(docId)}`, { method: 'DELETE' }); continue; }
@@ -307,9 +312,10 @@ async function runReminders(c) {
         });
       }
 
+      const exp = Date.now() + SIG_TTL;
       const data = {
-        taskId: id, title: str(f, 'title') || 'Reminder', body: str(f, 'body'), alarm, kind: stage, uid, echo: echo ? '1' : '0',
-        sig: await sign(sa, uid, id),
+        taskId: id, title: (str(f, 'title') || 'Reminder').slice(0, 200), body: str(f, 'body').slice(0, 300), alarm, kind: stage, uid, echo: echo ? '1' : '0',
+        sig: await sign(sa, uid, id, exp), exp: String(exp),
       };
       for (const dev of devices) {
         const tok = str(dev.fields, 'token');

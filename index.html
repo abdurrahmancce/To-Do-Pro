@@ -2,8 +2,9 @@
 <html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
-  <!-- Only directives that cannot affect sign-in or sync: no plug-ins, no re-pointed base URL, forms stay on this site -->
-  <meta http-equiv="Content-Security-Policy" content="object-src 'none'; base-uri 'self'; form-action 'self'" />
+  <!-- Scripts run only from this site and the Google / statistics hosts the app uses; no inline scripts.
+       A new outside service (or a worker address that is not *.workers.dev) must be added here. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://www.gstatic.com https://apis.google.com https://www.google.com https://gc.zgo.at; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' blob:; connect-src 'self' data: blob: https://*.googleapis.com https://*.workers.dev https://*.goatcounter.com https://www.gstatic.com https://fonts.gstatic.com https://www.google.com; frame-src https://*.firebaseapp.com https://accounts.google.com https://www.google.com https://recaptcha.google.com; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>To-Do Pro</title>
   <meta name="description" content="A fast, installable to-do app with reminders that syncs across all your devices." />
@@ -19,16 +20,7 @@
   <meta name="apple-mobile-web-app-title" content="To-Do Pro" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 
-  <script>
-    /* apply saved theme before first paint (no flash) */
-    try {
-      var t = localStorage.getItem('theme');
-      if (t !== 'light' && t !== 'dark') t = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
-      document.documentElement.setAttribute('data-theme', t);
-      var a = localStorage.getItem('tp-accent');
-      if (a) document.documentElement.setAttribute('data-accent', a);
-    } catch (e) {}
-  </script>
+  <script src="theme.js"></script>
 
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -326,6 +318,19 @@
 </dialog>
 
 <!-- ============ ACCOUNT / SYNC ============ -->
+<dialog id="delete-account" class="sheet sheet-sm" aria-labelledby="da-title">
+  <header class="sheet-head"><h2 id="da-title">Delete account</h2></header>
+  <form class="sheet-body" id="da-form" autocomplete="off">
+    <p>This permanently deletes your account: tasks, photos, reminders, friends, the groups you own and the tasks you shared. It cannot be undone.</p>
+    <p class="muted">Tasks that other people own stay with them; your name is removed. To keep a copy of your tasks, close this window and export a backup first.</p>
+    <label class="da-row">Type <b>DELETE</b> to confirm<input type="text" id="da-word" autocapitalize="characters" spellcheck="false" /></label>
+    <label class="da-row" id="da-pass-row">Your password<input type="password" id="da-pass" autocomplete="current-password" /></label>
+    <p class="muted" id="da-google-note">Google will ask you to choose your account once more.</p>
+    <p class="note" id="da-msg" role="status" aria-live="polite" hidden></p>
+    <div class="row"><button type="submit" class="btn btn-primary da-danger" id="da-go" disabled>Delete my account</button><button type="button" class="btn btn-ghost" id="da-cancel">Cancel</button></div>
+  </form>
+</dialog>
+
 <dialog id="account" class="sheet sheet-sm" aria-labelledby="acc-title">
   <header class="sheet-head">
     <h2 id="acc-title">Account &amp; sync</h2>

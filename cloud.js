@@ -8,16 +8,18 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/fireba
 import {
   getAuth, onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signInWithRedirect, signOut,
   createUserWithEmailAndPassword, signInWithEmailAndPassword, sendPasswordResetEmail, updateProfile,
+  deleteUser, reauthenticateWithCredential, reauthenticateWithPopup, EmailAuthProvider,
 } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
 import {
   initializeFirestore, getFirestore, persistentLocalCache, persistentMultipleTabManager,
-  collection, doc, setDoc, getDoc, getDocs, updateDoc, deleteDoc, onSnapshot, writeBatch, arrayUnion, deleteField, query, where, orderBy, limit, runTransaction, terminate, clearIndexedDbPersistence, waitForPendingWrites,
+  collection, doc, setDoc, getDoc, getDocs, updateDoc, deleteDoc, onSnapshot, writeBatch, arrayUnion, deleteField, query, where, orderBy, limit, runTransaction, terminate, clearIndexedDbPersistence, waitForPendingWrites, getDocsFromServer, getDocFromServer,
 } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 
 let app, auth, db;
 
 export function init(config) {
   app = initializeApp(config);
+  startAppCheck(); // before Auth and Firestore, so their requests carry the App Check token
   auth = getAuth(app);
   try {
     // Offline-first: data is cached in IndexedDB and synced when back online
@@ -29,6 +31,19 @@ export function init(config) {
     db = getFirestore(app);
   }
 }
+
+/* App Check (optional): proves that requests come from this website. Off while APPCHECK_SITE_KEY is empty (see SETUP.md). */
+function startAppCheck() {
+  const key = window.APPCHECK_SITE_KEY;
+  if (!key) return;
+  // On localhost, register the debug token that the browser console prints (never set this on the live site).
+  if (['localhost', '127.0.0.1'].includes(location.hostname)) self.FIREBASE_APPCHECK_DEBUG_TOKEN = true;
+  appCheckReady = import('https://www.gstatic.com/firebasejs/10.12.2/firebase-app-check.js')
+    .then((m) => { m.initializeAppCheck(app, { provider: new m.ReCaptchaEnterpriseProvider(key), isTokenAutoRefreshEnabled: true }); })
+    .catch((e) => console.warn('App Check could not start', e?.message || e));
+}
+let appCheckReady = Promise.resolve();
+export const ready = () => appCheckReady;
 
 export function onAuth(cb) {
   return onAuthStateChanged(auth, (u) =>
@@ -305,19 +320,35 @@ const allView = (members, viewers) => members.length > 1 && members.slice(1).eve
 export const indexGroupTask = (gid, shareId, uid, view) => setDoc(doc(db, 'groups', gid, 'tasks', shareId), { ownerUid: uid, view: !!view, at: Date.now() });
 export async function listGroupTasks(gid) { const s = await getDocs(collection(db, 'groups', gid, 'tasks')); return s.docs.map((d) => ({ id: d.id, ...d.data() })); }
 export const joinShare = (shareId, uid, name, view) => updateDoc(doc(db, 'shares', shareId), { members: arrayUnion(uid), ['names.' + uid]: cleanName(name), ...(view ? { viewers: arrayUnion(uid) } : {}) });
+/* The database rules accept one new person per write (each must be your friend or a member of the task's group),
+   so people are added one by one. Returns the people who could not be added. */
+async function addMembers(ref, people, viewers) {
+  const skipped = [];
+  for (const p of people) {
+    try {
+      await updateDoc(ref, { members: arrayUnion(p.uid), ['names.' + p.uid]: cleanName(p.name), ...(viewers.includes(p.uid) ? { viewers: arrayUnion(p.uid) } : {}) });
+    } catch (e) { if (e.code !== 'permission-denied') throw e; skipped.push({ uid: p.uid, name: cleanName(p.name) }); }
+  }
+  return skipped;
+}
+const skipMessage = (skipped) => `${skipped.map((p) => p.name).join(', ')} could not be added: only friends and members of the group can be added.`;
+const uniquePeople = (people, uid) => [...new Map(people.filter((p) => p.uid && p.uid !== uid).map((p) => [p.uid, p])).values()].slice(0, 29);
 export async function createShare(uid, ownerName, task, people, viewers, extra = {}) {
-  const ref = doc(collection(db, 'shares')), now = Date.now(), names = { [uid]: cleanName(ownerName, 'Owner') };
-  const members = [uid];
-  for (const p of people) if (p.uid && !members.includes(p.uid)) { members.push(p.uid); names[p.uid] = cleanName(p.name); }
+  const ref = doc(collection(db, 'shares')), now = Date.now(), name = cleanName(ownerName, 'Owner');
+  const list = uniquePeople(people, uid), view = viewers.filter((v) => v !== uid);
+  const groupView = allView([uid, ...list.map((p) => p.uid)], view);
   await setDoc(ref, {
-    ownerUid: uid, ownerName: names[uid], sourceId: task.id, members, viewers: viewers.filter((v) => members.includes(v) && v !== uid), names,
+    ownerUid: uid, ownerName: name, sourceId: task.id, members: [uid], viewers: [], names: { [uid]: name },
     task: shareFields(task), rev: 1, updatedAt: now, updatedBy: uid, createdAt: now,
-    ...(extra.groupId ? { groupId: String(extra.groupId), groupName: cleanName(extra.groupName, 'Group'), assignee: String(extra.assignee || ''), ring: extra.ring !== false, groupView: allView(members, viewers) } : {}),
+    ...(extra.groupId ? { groupId: String(extra.groupId), groupName: cleanName(extra.groupName, 'Group'), assignee: String(extra.assignee || ''), ring: extra.ring !== false, groupView } : {}),
   });
-  if (extra.groupId) indexGroupTask(String(extra.groupId), ref.id, uid, allView(members, viewers)).catch(() => {});
+  const skipped = await addMembers(ref, list, view);
+  if (list.length && skipped.length === list.length) { await deleteDoc(ref); throw new Error(skipMessage(skipped)); }
+  if (skipped.length) extra.onSkip?.(skipMessage(skipped));
+  if (extra.groupId) indexGroupTask(String(extra.groupId), ref.id, uid, groupView).catch(() => {});
   return ref.id;
 }
-export async function updateShareMembers(id, uid, people, viewers, group) {
+export async function updateShareMembers(id, uid, people, viewers, group, onSkip) {
   const ref = doc(db, 'shares', id), s = await getDoc(ref);
   if (!s.exists()) throw new Error('This shared task no longer exists.');
   const d = s.data(), names = { [uid]: d.names?.[uid] || d.ownerName }, members = [uid];
@@ -326,7 +357,12 @@ export async function updateShareMembers(id, uid, people, viewers, group) {
   const gid = group === undefined ? d.groupId : group ? String(group.id) : '';
   const removed = (d.members || []).filter((m) => !members.includes(m)), blocked = [...new Set([...(d.blocked || []), ...removed])].filter((m) => !members.includes(m)).slice(-30);
   const vw = viewers.filter((v) => members.includes(v) && v !== uid);
-  await updateDoc(ref, { members, viewers: vw, names, ...gf, ...(gid ? { groupView: allView(members, vw), blocked } : {}) });
+  // first: removals and settings; then new people, one per write
+  const kept = members.filter((m) => (d.members || []).includes(m));
+  const keptNames = Object.fromEntries(kept.map((m) => [m, names[m]]));
+  await updateDoc(ref, { members: kept, viewers: vw.filter((v) => kept.includes(v)), names: keptNames, ...gf, ...(gid ? { groupView: allView(members, vw), blocked } : {}) });
+  const skipped = await addMembers(ref, members.filter((m) => !kept.includes(m)).map((m) => ({ uid: m, name: names[m] })), vw);
+  if (skipped.length) onSkip?.(skipMessage(skipped));
   if (gid) indexGroupTask(gid, id, uid, allView(members, vw)).catch(() => {});
   else if (d.groupId) deleteDoc(doc(db, 'groups', d.groupId, 'tasks', id)).catch(() => {});
   return { members, names };
@@ -343,7 +379,7 @@ export function subscribeComments(id, onData, onError) {
 }
 /* "Something changed" message for the push worker. A change notice has a fixed id, so a burst of edits becomes one push (the last one wins). */
 export const sendNotice = (shareId, fromUid, fromName, toUid, kind, title, body, delayMs = 0) =>
-  setDoc(doc(db, 'notices', kind === 'comment' ? `${toUid}_${shareId}_c${Date.now().toString(36)}` : `${toUid}_${shareId}_change`), {
+  setDoc(doc(db, 'notices', kind === 'comment' ? `${toUid}_${shareId}_c${Date.now().toString(36)}` : `${toUid}_${shareId}_${fromUid}_change`), {
     toUid, fromUid, fromName: cleanName(fromName), shareId, kind, title: String(title || 'Shared task').slice(0, 120), body: String(body || '').slice(0, 200), fireAt: new Date(Date.now() + delayMs).toISOString(),
   });
 /* Change a shared task on top of its newest version (so two people ticking different steps do not erase each other). */
@@ -406,3 +442,68 @@ export const sendAnnouncementNotice = (gid, fromUid, fromName, toUid, groupName,
     toUid, fromUid, fromName: cleanName(fromName), shareId: gid, kind: 'announcement', title: String(groupName || 'Group notice').slice(0, 120),
     body: String(body || '').slice(0, 200), fireAt: new Date().toISOString(),
   });
+
+/* =====================================================
+   Delete my account: every document that belongs to me, then the sign-in itself.
+   Safe to run again if it stops half way.
+   ===================================================== */
+export const signInProvider = () => (auth.currentUser?.providerData || []).some((p) => p.providerId === 'password') ? 'password' : 'google';
+/* Firebase asks for a fresh sign-in before an account can be deleted. */
+export async function confirmIdentity(password) {
+  const u = auth.currentUser;
+  if (!u) throw new Error('You are not signed in.');
+  if (signInProvider() === 'password') return reauthenticateWithCredential(u, EmailAuthProvider.credential(u.email, password));
+  return reauthenticateWithPopup(u, new GoogleAuthProvider());
+}
+async function removeDocs(refs) {
+  for (let i = 0; i < refs.length; i += 400) { const b = writeBatch(db); refs.slice(i, i + 400).forEach((r) => b.delete(r)); await b.commit(); }
+}
+const refsOf = async (q) => (await getDocsFromServer(q)).docs.map((d) => d.ref);
+export async function deleteAccount(progress = () => {}) {
+  const u = auth.currentUser;
+  if (!u) throw new Error('You are not signed in.');
+  const uid = u.uid;
+
+  progress('Removing your friend code');
+  const prof = await getDocFromServer(doc(db, 'profiles', uid));
+  if (prof.exists()) await removeDocs([doc(db, 'codes', prof.data().code), doc(db, 'profiles', uid)]);
+
+  progress('Removing shared tasks');
+  const shares = (await getDocsFromServer(query(collection(db, 'shares'), where('members', 'array-contains', uid)))).docs;
+  for (const s of shares) {
+    const d = s.data();
+    if (d.ownerUid === uid) {
+      if (d.groupId) await deleteDoc(doc(db, 'groups', d.groupId, 'tasks', s.id)).catch(() => {});
+      for (const sub of ['activity', 'photos', 'comments']) await removeDocs(await refsOf(collection(s.ref, sub)));
+      await deleteDoc(s.ref);
+    } else {
+      for (const sub of ['activity', 'comments']) await removeDocs(await refsOf(query(collection(s.ref, sub), where('uid', '==', uid))));
+      await leaveShare(s.id, uid);
+    }
+  }
+
+  progress('Leaving groups');
+  const mine = (await getDocsFromServer(collection(db, 'users', uid, 'groups'))).docs;
+  for (const g of mine) {
+    let info = null;
+    try { const s = await getDocFromServer(doc(db, 'groups', g.id)); info = s.exists() ? s.data() : null; } catch (e) { if (e.code !== 'permission-denied') throw e; } // not a member any more
+    if (info && info.ownerUid === uid) await deleteGroup(uid, g.id, g.data().invite);
+    else if (info) await leaveGroup(uid, g.id);
+    else await deleteDoc(g.ref);
+  }
+
+  progress('Removing friends and reminders');
+  await removeDocs(await refsOf(query(collection(db, 'friendships'), where('members', 'array-contains', uid))));
+  await removeDocs(await refsOf(query(collection(db, 'reminders'), where('uid', '==', uid))));
+
+  progress('Removing your tasks and photos');
+  for (const sub of ['photos', 'tasks', 'devices', 'settings', 'groups']) await removeDocs(await refsOf(collection(db, 'users', uid, sub)));
+  await deleteDoc(doc(db, 'users', uid));
+
+  progress('Deleting your sign-in');
+  await deleteUser(u);
+}
+/* After deleting: drop the offline copy kept in this browser. */
+export async function wipeCache() {
+  try { await terminate(db); await clearIndexedDbPersistence(db); } catch { /* cleared on next start at the latest */ }
+}

@@ -5,6 +5,10 @@ const USER = __USER__;
 const emit = () => { const docs = [...store.values()].map((d) => JSON.parse(JSON.stringify(d))); listeners.forEach((f) => setTimeout(() => f(docs, { fromCache: false, hasPendingWrites: false }), 10)); };
 window.__fake = { tasks: () => [...store.values()], remoteEdit: (id, fn) => { const t = store.get(id); if (!t) return; fn(t); t.updatedAt = new Date().toISOString(); emit(); } };
 export function init() {}
+export const signInProvider = () => 'password';
+export async function confirmIdentity(pw) { if (pw !== 'right-password') { const e = new Error('bad'); e.code = 'auth/wrong-password'; throw e; } }
+export async function deleteAccount(progress) { progress('Removing'); store.clear(); sessionStorage.__deleted = '1'; sessionStorage.__out = 1; cb && cb(null); }
+export async function wipeCache() {}
 export function onAuth(f) { cb = f; setTimeout(() => f(USER && !sessionStorage.__out ? { uid: 'u1', name: 'Tester', email: 't@t.com', photo: '' } : null), 30); return () => {}; }
 export async function emailSignIn() {} export async function emailSignUp() {} export async function resetPassword() {} export async function signIn() {}
 export const logout = async () => { try { sessionStorage.__out = 1; } catch {} cb && cb(null); };

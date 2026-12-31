@@ -63,6 +63,12 @@ service cloud.firestore {
       function reminderOk() {
         return request.resource.data.uid == request.auth.uid
           && reminderId.matches('^[A-Za-z0-9_-]{1,140}$')
+          && request.resource.data.keys().hasOnly(['id', 'uid', 'title', 'body', 'alarm', 'repeat', 'fireAt', 'stage', 'pre', 'echo', 'taskId', 'shareId'])
+          // nobody can occupy another person's shared-task reminder id, or point a backup push at another task
+          && (!reminderId.matches('^sh_.*') || reminderId.matches('^sh_.+_' + request.auth.uid + '(_echo)?$'))
+          && (!('taskId' in request.resource.data) || reminderId == request.resource.data.taskId + '_echo')
+          && (!('fireAt' in request.resource.data) || (request.resource.data.fireAt is string && request.resource.data.fireAt.size() <= 40))
+          && (!('alarm' in request.resource.data) || (request.resource.data.alarm is string && request.resource.data.alarm.size() <= 40))
           && request.resource.data.title is string && request.resource.data.title.size() <= 200
           && (!('body' in request.resource.data) || (request.resource.data.body is string && request.resource.data.body.size() <= 300));
       }
@@ -85,18 +91,21 @@ service cloud.firestore {
         && request.resource.data.code.matches('^[A-HJ-NP-Z2-9]{8}$')
         && (resource == null || request.resource.data.code == resource.data.code)
         && getAfter(/databases/$(database)/documents/codes/$(request.resource.data.code)).data.uid == request.auth.uid;
-      allow delete: if false;
+      allow delete: if signedIn() && request.auth.uid == uid; // account deletion
     }
 
-    // Friend code -> person. Create-only, so an existing code can never be taken over.
+    // Friend code -> person. Never updated, so an existing code can never be taken over.
     match /codes/{code} {
       allow get: if signedIn();
       allow list: if false;
       allow create: if signedIn()
         && code.matches('^[A-HJ-NP-Z2-9]{8}$')
         && request.resource.data.keys().hasOnly(['uid'])
-        && request.resource.data.uid == request.auth.uid;
-      allow update, delete: if false;
+        && request.resource.data.uid == request.auth.uid
+        // one code per person: it must be the code on the profile being written with it
+        && getAfter(/databases/$(database)/documents/profiles/$(request.auth.uid)).data.code == code;
+      allow update: if false;
+      allow delete: if signedIn() && resource.data.uid == request.auth.uid;
     }
 
     // Friend requests: both people must agree.
@@ -206,7 +215,7 @@ service cloud.firestore {
 
     // ---------- Shared tasks (sharing, phase 2) ----------
     // members = everyone who can open the task (the owner included); viewers = the members who may only look.
-    // Note: the app only offers friends and group members. The rules check membership, not friendship.
+    // A new person must be the owner's accepted friend or a member of the task's group (one new person per write).
     match /shares/{sid} {
       function taskOk(t) {
         return t is map && t.title is string && t.title.size() <= 500
@@ -219,13 +228,31 @@ service cloud.firestore {
         return d.members is list && d.members.size() >= 1 && d.members.size() <= 30
           && d.viewers is list && d.viewers.size() <= 30;
       }
+      function isFriend(m) {
+        let me = request.auth.uid;
+        let pair = me < m ? me + '_' + m : m + '_' + me;
+        return exists(/databases/$(database)/documents/friendships/$(pair))
+          && get(/databases/$(database)/documents/friendships/$(pair)).data.status == 'accepted';
+      }
+      function inGroup(gid, m) { return gid != '' && exists(/databases/$(database)/documents/groups/$(gid)/members/$(m)); }
+      function addedOk() {
+        let added = request.resource.data.members.removeAll(resource.data.members);
+        let gid = request.resource.data.get('groupId', '');
+        return added.size() == 0 || (added.size() == 1 && (isFriend(added[0]) || inGroup(gid, added[0])));
+      }
+      // a task can only be put on the board of a group the writer belongs to
+      function groupOk(before) {
+        let gid = request.resource.data.get('groupId', '');
+        return gid == before || gid == '' || inGroup(gid, request.auth.uid);
+      }
       function isMember() { return signedIn() && request.auth.uid in resource.data.members; }
       function isOwner() { return signedIn() && resource.data.ownerUid == request.auth.uid; }
 
       allow read: if isMember();
       allow create: if signedIn()
         && request.resource.data.ownerUid == request.auth.uid
-        && request.resource.data.members.hasAll([request.auth.uid])
+        && request.resource.data.members == [request.auth.uid] // people are added afterwards, one by one
+        && groupOk('')
         && listsOk(request.resource.data) && taskOk(request.resource.data.task)
         && request.resource.data.updatedBy == request.auth.uid;
       // A person who joined the group later can add themselves to a task on that group's board.
@@ -249,7 +276,8 @@ service cloud.firestore {
         (isOwner()
           && request.resource.data.ownerUid == resource.data.ownerUid
           && request.resource.data.members.hasAll([request.auth.uid])
-          && listsOk(request.resource.data) && taskOk(request.resource.data.task))
+          && listsOk(request.resource.data) && taskOk(request.resource.data.task)
+          && addedOk() && groupOk(resource.data.get('groupId', '')))
         // a member who can edit changes only the task itself
         || (!(request.auth.uid in resource.data.viewers)
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['task', 'rev', 'updatedAt', 'updatedBy', 'pics'])
@@ -257,7 +285,10 @@ service cloud.firestore {
           && taskOk(request.resource.data.task))
         // a member may remove only themselves
         || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['members', 'viewers', 'names'])
-          && request.resource.data.members == resource.data.members.removeAll([request.auth.uid]))
+          && request.resource.data.members == resource.data.members.removeAll([request.auth.uid])
+          && request.resource.data.viewers == resource.data.viewers.removeAll([request.auth.uid])
+          && request.resource.data.names.diff(resource.data.names).affectedKeys().hasOnly([request.auth.uid])
+          && !(request.auth.uid in request.resource.data.names))
       );
       allow delete: if isOwner();
 
@@ -282,7 +313,7 @@ service cloud.firestore {
           && request.resource.data.uid == request.auth.uid
           && request.resource.data.name is string && request.resource.data.name.size() <= 60
           && request.resource.data.text is string && request.resource.data.text.size() <= 200;
-        allow delete: if signedIn() && parent().ownerUid == request.auth.uid;
+        allow delete: if signedIn() && (resource.data.uid == request.auth.uid || parent().ownerUid == request.auth.uid);
       }
 
       // Comments on a shared task: every member can read and write, view-only members too.
@@ -302,6 +333,8 @@ service cloud.firestore {
     match /notices/{nid} {
       allow read, delete: if false;
       allow create, update: if signedIn()
+        // a waiting message can only be replaced by the person who wrote it
+        && (resource == null || resource.data.fromUid == request.auth.uid)
         && nid.matches('^[A-Za-z0-9_-]{1,140}$')
         && request.resource.data.keys().hasOnly(['toUid', 'fromUid', 'fromName', 'shareId', 'kind', 'title', 'body', 'fireAt'])
         && request.resource.data.fromUid == request.auth.uid

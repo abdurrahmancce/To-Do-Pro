@@ -8,7 +8,8 @@ window.GOATCOUNTER_CODE = 'todopro'; // replace with your GoatCounter site code,
   window.track = function () {}; // no-op until analytics is on
   if (!code || !/^[a-z0-9-]{2,40}$/i.test(code)) return;
   if (navigator.doNotTrack === '1') return; // respect Do Not Track
-  window.goatcounter = { allow_local: false };
+  // The path is sent without the query string: invite and friend links carry codes (?join=, ?friend=) that must not leave the app.
+  window.goatcounter = { allow_local: false, path: location.pathname, referrer: '' };
   var s = document.createElement('script');
   s.async = true;
   s.src = 'https://gc.zgo.at/count.js';
