@@ -1,4 +1,4 @@
-/* Tests for firestore.rules. Run with the Firestore emulator:  npm run test:rules  (needs Java 21) */
+/* Tests for firestore.rules. Run with the Firestore emulator:  npm run test:rules  (needs Java 25) */
 import fs from 'fs';
 import { initializeTestEnvironment, assertSucceeds, assertFails } from '@firebase/rules-unit-testing';
 import { doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, collection, query, where, writeBatch, arrayUnion } from 'firebase/firestore';

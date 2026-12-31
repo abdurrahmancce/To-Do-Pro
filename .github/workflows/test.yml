@@ -36,7 +36,7 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 21
+          java-version: 25
       - run: npm install
         working-directory: tests
       - run: tests/node_modules/.bin/firebase emulators:exec --only firestore --project demo-todopro "node tests/rules-test.mjs"

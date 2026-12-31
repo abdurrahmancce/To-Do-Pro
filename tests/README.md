@@ -16,7 +16,7 @@ If Chromium is already installed elsewhere, set `CHROMIUM_PATH` to its executabl
 
 ## Database rules
 
-`rules-test.mjs` checks `firestore.rules` against the local Firestore emulator (needs Java 21): `npm run test:rules`.
+`rules-test.mjs` checks `firestore.rules` against the local Firestore emulator (needs Java 25): `npm run test:rules`.
 GitHub runs all tests after every push (`.github/workflows/test.yml`). Wait for a green result before publishing changed rules.
 
 ## What is not covered
